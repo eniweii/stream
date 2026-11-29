@@ -140,5 +140,34 @@ class CollisionDaeWindingTests(unittest.TestCase):
             self.assertLess(dot, 0.0, (front, reverse))
 
 
+class BaseMergedTests(unittest.TestCase):
+    def _packs(self):
+        a = make_edge_pack((0.0, 0.0, 0.0), (4.0, 3.0, 0.0))   # section 1021
+        b = make_edge_pack((0.0, 0.0, 0.0), (0.0, 3.0, 5.0))
+        b.section_number = 1022
+        grouped = make_edge_pack((1.0, 0.0, 1.0), (3.0, 2.0, 1.0))
+        grouped.section_number = 1022
+        grouped.instances[0].group_number = 77                    # barrier group
+        return [a, b, grouped]
+
+    def test_base_merged_is_one_shape_without_groups_and_lists_walls(self):
+        rows = []
+        shapes, stats = build_shapes(self._packs(), strips=False, names={}, base_merged=True,
+                                     wall_rows=rows)
+        self.assertEqual([s.name for s in shapes], ["base_all"])
+        self.assertEqual(stats["skipped_group_instances"], 1)
+        self.assertEqual(shapes[0].instances, 2)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r["section"] for r in rows}, {1021, 1022})
+        self.assertTrue(all(r["group"] == 0 for r in rows))
+        wall = next(r for r in rows if r["section"] == 1021)
+        self.assertEqual((wall["bx"] - wall["ax"], wall["bz"] - wall["az"]), (4.0, 0.0))
+        self.assertEqual((wall["yBot"], wall["yTop"]), (0.0, 3.0))
+
+    def test_default_mode_still_splits_by_section_and_group(self):
+        shapes, _ = build_shapes(self._packs(), strips=False, names={})
+        self.assertEqual([s.name for s in shapes], ["1021_base", "1022_base", "1022_g77"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,7 @@ from traffic_corridors import (  # noqa: E402
     thin_roads, resolve_junctions, scale_road_widths, keep_shoulders_near_shortcuts,
     preserve_winding, drop_shoulders, extend_general_roads, shoulder_guides,
 )
+import collision_proof  # noqa: E402
 from traffic_node_exporter import write_items_level, write_source_manifest  # noqa: E402
 try:  # Use the repository's shared output-path convention.
     from nfs_outputs import out_dir, out_path
@@ -41,7 +42,54 @@ except ImportError:  # Allows import/synthetic tests outside a complete repo che
     DEFAULT_DATA_DIR.mkdir(parents=True, exist_ok=True)
     DEFAULT_OVERRIDES = DEFAULT_DATA_DIR / "traffic_overrides.json"
 TOOL_NAME = "traffic_node_editor"
+try:  # where the collision exporter's "Base collision only, merged" option writes base_walls.json
+    DEFAULT_WALLS = str(out_dir("nfs_collision_dae_export") / "collision" / "base_walls.json")
+except NameError:
+    DEFAULT_WALLS = ""
 DEFAULT_PATTERNS = DEFAULT_DATA_DIR / "patterns.json"
+
+
+class ScrollableFrame(ttk.Frame):
+    """A frame whose content scrolls: a canvas with a vertical scrollbar, and a mouse wheel that works anywhere over it.
+    Put the widgets in .body."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, yscrollincrement=24)
+        self.scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.body = ttk.Frame(self.canvas)
+        self._window = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._window, width=e.width))
+        self.bind("<Enter>", self._bind_wheel)
+        self.bind("<Leave>", self._unbind_wheel)
+
+    def _bind_wheel(self, _event):
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all(sequence, self._wheel)
+
+    def _unbind_wheel(self, _event):
+        under = self.winfo_containing(*self.winfo_pointerxy())
+        while under is not None:                      # moving onto a child widget is not leaving
+            if under is self:
+                return
+            under = under.master
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.unbind_all(sequence)
+
+    def _wheel(self, event):
+        if self.body.winfo_height() <= self.canvas.winfo_height():
+            return
+        if event.num == 4:
+            step = -1
+        elif event.num == 5:
+            step = 1
+        else:
+            step = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(step * 3, "units")
 
 
 class TrafficNodeEditor(tk.Tk):
@@ -99,6 +147,20 @@ class TrafficNodeEditor(tk.Tk):
         self.junction_overlap_var = tk.StringVar(value="2")    # metres a stem / extension runs past the middle of the road it meets
         self.follow_guides_var = tk.BooleanVar(value=False)    # extensions follow the sidewalk/shoulder Decision connector at their end node
         self.extension_report = {}
+        # Collision proof: stems and General road extensions are tested against the base collision walls
+        self.proof_var = tk.BooleanVar(value=False)
+        self.proof_walls_var = tk.StringVar(value=DEFAULT_WALLS)
+        self.proof_angle_var = tk.StringVar(value="25")       # smallest crossing angle (degrees from parallel) that blocks
+        self.proof_ztol_var = tk.StringVar(value="3")         # height tolerance of the wall test (m)
+        self.proof_height_var = tk.StringVar(value="1")       # walls lower than this are ignored (m)
+        self.blend_var = tk.StringVar(value="10")             # soft transition onto the road (m, 0 = off)
+        self.run_on_var = tk.StringVar(value="6")             # metres a join runs on along the road
+        self.safe_zone_var = tk.StringVar(value="1.5")        # centre line of a piece stays this far from walls (m, 0 = off)
+        self.auto_rebuild_var = tk.BooleanVar(value=False)    # rebuild the preview after every export setting change
+        self.stale_var = tk.StringVar(value="")
+        self.proof_report = {}
+        self.proof_details = []
+        self.proof_markers = []
         self.dropped_shoulders = 0
         self.junction_report = {}
         self.road_detail_var = tk.StringVar(value="1")   # DecalRoad "detail" (BeamNG default 0.1)
@@ -109,6 +171,7 @@ class TrafficNodeEditor(tk.Tk):
             "arrows": tk.BooleanVar(value=True),
             "junctions": tk.BooleanVar(value=True),
             "labels": tk.BooleanVar(value=False),
+            "proof": tk.BooleanVar(value=True),
         }
         self.state_data = {
             "schema_version": 1,
@@ -152,6 +215,7 @@ class TrafficNodeEditor(tk.Tk):
         view_menu.add_checkbutton(label="AI corridors", variable=self.layer_vars["corridors"], command=self.redraw)
         view_menu.add_checkbutton(label="Lane arrows", variable=self.layer_vars["arrows"], command=self.redraw)
         view_menu.add_checkbutton(label="Junction nodes", variable=self.layer_vars["junctions"], command=self.redraw)
+        view_menu.add_checkbutton(label="Wall crossings (collision proof)", variable=self.layer_vars["proof"], command=self.redraw)
         menu.add_cascade(label="View", menu=view_menu)
 
         tools_menu = tk.Menu(menu, tearoff=False)
@@ -188,7 +252,7 @@ class TrafficNodeEditor(tk.Tk):
                             command=self.redraw).pack(side=tk.LEFT, padx=4)
         ttk.Separator(controls, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
         for key, label in (("source", "Source graph"), ("corridors", "AI corridors"),
-                           ("arrows", "Lane arrows"), ("junctions", "Junctions")):
+                           ("arrows", "Lane arrows"), ("junctions", "Junctions"), ("proof", "Wall crossings")):
             ttk.Checkbutton(controls, text=label, variable=self.layer_vars[key],
                             command=self.redraw).pack(side=tk.LEFT, padx=3)
         ttk.Button(controls, text="Regenerate preview", command=self.rebuild_preview).pack(side=tk.RIGHT, padx=3)
@@ -348,81 +412,115 @@ class TrafficNodeEditor(tk.Tk):
         self._refresh_rules_table()
 
     def _build_export_tab(self):
-        outer = ttk.Frame(self.export_tab, padding=10)
+        """Exporter tab: the settings scroll in four groups, the buttons and the diagnostics stay in view below them
+        (drag the divider to give either more room)."""
+        outer = ttk.Frame(self.export_tab, padding=6)
         outer.pack(fill=tk.BOTH, expand=True)
-        input_box = ttk.LabelFrame(outer, text="BeamNG export settings", padding=8)
-        input_box.pack(fill=tk.X)
-        settings = [
-            ("DecalRoad material", self.material_var, "road_invisible"),
-            ("Texture length", self.texture_length_var, "8"),
-            ("Render priority", self.render_priority_var, "0"),
-            ("World vertical offset", self.vertical_offset_var, "150"),
-        ]
-        for r, (label, var, _default) in enumerate(settings):
-            ttk.Label(input_box, text=label + ":").grid(row=r, column=0, sticky="w", padx=(0, 8), pady=3)
-            ttk.Entry(input_box, textvariable=var, width=24).grid(row=r, column=1, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="Project road strips over existing objects (overObjects)",
-                        variable=self.over_objects_var, command=self._on_export_option_change).grid(
-                            row=len(settings), column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="Include eligible CARP decision connectors (junction turning paths)",
-                        variable=self.include_decision_connectors_var,
-                        command=self._on_decision_connector_change).grid(
-                            row=5, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="Combine lanes into one DecalRoad (two-way, uneven or one-sided; a median becomes a dead gap in the width)",
-                        variable=self.combine_carriageways_var,
-                        command=self._on_combine_carriageways_change).grid(
-                            row=6, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Label(input_box, text="Export uses the same per-zone curves shown in Zones mode. All sampled points along a continuous lane are stored as nodes of one DecalRoad (not one object per point); compatible pieces are joined by source node/profile-zone identity, including where CARP road IDs change at a simple continuation. Decision connectors remain separate curved DecalRoads with autoJunction enabled. Width comes from each zone node. NFS height is corrected by the configured +Z offset during serialization.", wraplength=900).grid(row=7, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        ttk.Checkbutton(input_box, text="Merge junction connectors into the roads they connect (unique links only)",
-                        variable=self.merge_connectors_var,
-                        command=self._on_merge_connectors_change).grid(
-                            row=8, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Label(input_box, text="Node tolerance (m, 0 = keep every node):").grid(row=9, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(input_box, textvariable=self.node_tolerance_var, width=24).grid(row=9, column=1, sticky="w", pady=3)
-        ttk.Label(input_box, text="Max node spacing (m, 0 = none):").grid(row=10, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(input_box, textvariable=self.max_node_spacing_var, width=24).grid(row=10, column=1, sticky="w", pady=3)
-        ttk.Label(input_box, text="Road detail / subdivision (BeamNG default 0.1):").grid(row=11, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(input_box, textvariable=self.road_detail_var, width=24).grid(row=11, column=1, sticky="w", pady=3)
-        ttk.Label(input_box, text="Connection radius, junctions and runoffs (m, 0 = unlimited):").grid(row=14, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(input_box, textvariable=self.connect_radius_var, width=24).grid(row=14, column=1, sticky="w", pady=3)
-        ttk.Label(input_box, text="Node width scale, all roads (1 = as source, e.g. 0.95):").grid(row=13, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(input_box, textvariable=self.node_width_scale_var, width=24).grid(row=13, column=1, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="Junctions: roads cross / end on the through road, runoffs extended, no connectors (needs Combine)",
-                        variable=self.junction_roads_var,
-                        command=self._on_junction_roads_change).grid(
-                            row=12, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="Keep shoulders and sidewalks only where they connect a shortcut (General road) to a main road",
-                        variable=self.shoulders_near_var,
-                        command=self._on_shoulder_filter_change).grid(
-                            row=15, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Label(input_box, text="Shoulder extension past the connection (m):").grid(row=16, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(input_box, textvariable=self.shortcut_reach_var, width=24).grid(row=16, column=1, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="Ignore sidewalks and shoulders (left out of the export entirely)",
-                        variable=self.ignore_shoulders_var,
-                        command=self._on_extension_change).grid(
-                            row=17, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="Extend General roads to the nearest traffic road",
-                        variable=self.extend_general_var,
-                        command=self._on_extension_change).grid(
-                            row=18, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Checkbutton(input_box, text="General road extensions follow the sidewalk / shoulder connector curve of their end where there is one (smooth source path)",
-                        variable=self.follow_guides_var,
-                        command=self._on_extension_change).grid(
-                            row=20, column=0, columnspan=2, sticky="w", pady=3)
-        ttk.Label(input_box, text="Overlap past the road they meet, junction stems and General roads (m, 0 = none):").grid(row=19, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Entry(input_box, textvariable=self.junction_overlap_var, width=24).grid(row=19, column=1, sticky="w", pady=3)
-        action_row = ttk.Frame(outer)
-        action_row.pack(fill=tk.X, pady=8)
+        split = ttk.PanedWindow(outer, orient=tk.VERTICAL)
+        split.pack(fill=tk.BOTH, expand=True)
+        top = ttk.Frame(split)
+        scroller = self.export_scroller = ScrollableFrame(top)
+        scroller.pack(fill=tk.BOTH, expand=True)
+        body = scroller.body
+        body.columnconfigure(0, weight=1)
+
+        def group(title, row):
+            box = ttk.LabelFrame(body, text=title, padding=8)
+            box.grid(row=row, column=0, sticky="ew", padx=4, pady=4)
+            box.columnconfigure(2, weight=1)
+            return box
+
+        def entry_row(box, row, label, var, on_change=None):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=3)
+            entry = ttk.Entry(box, textvariable=var, width=14)
+            entry.grid(row=row, column=1, sticky="w", pady=3)
+            entry.bind("<FocusOut>", lambda _e: (on_change or self._export_settings_changed)())
+            entry.bind("<Return>", lambda _e: (on_change or self._export_settings_changed)())
+
+        def check_row(box, row, text, var, command):
+            ttk.Checkbutton(box, text=text, variable=var, command=command).grid(
+                row=row, column=0, columnspan=3, sticky="w", pady=3)
+
+        output = group("Output", 0)
+        entry_row(output, 0, "DecalRoad material:", self.material_var)
+        entry_row(output, 1, "Texture length:", self.texture_length_var)
+        entry_row(output, 2, "Render priority:", self.render_priority_var)
+        entry_row(output, 3, "World vertical offset:", self.vertical_offset_var)
+        check_row(output, 4, "Project road strips over existing objects (overObjects)", self.over_objects_var,
+                  self._on_export_option_change)
+
+        roads = group("Roads", 1)
+        check_row(roads, 0, "Include eligible CARP decision connectors (junction turning paths)",
+                  self.include_decision_connectors_var, self._on_decision_connector_change)
+        check_row(roads, 1, "Combine lanes into one DecalRoad (two-way, uneven or one-sided; a median becomes a dead gap in the width)",
+                  self.combine_carriageways_var, self._on_combine_carriageways_change)
+        explain = ttk.Label(roads, text="Export uses the same per-zone curves shown in Zones mode. All sampled points along a continuous lane are stored as nodes of one DecalRoad (not one object per point); compatible pieces are joined by source node/profile-zone identity, including where CARP road IDs change at a simple continuation. Decision connectors remain separate curved DecalRoads with autoJunction enabled. Width comes from each zone node. NFS height is corrected by the configured +Z offset during serialization.", wraplength=700)
+        explain.grid(row=2, column=0, columnspan=3, sticky="w", pady=(5, 0))
+        body.bind("<Configure>", lambda e: explain.configure(wraplength=max(300, e.width - 60)), add="+")
+        check_row(roads, 3, "Merge junction connectors into the roads they connect (unique links only)",
+                  self.merge_connectors_var, self._on_merge_connectors_change)
+        entry_row(roads, 4, "Node tolerance (m, 0 = keep every node):", self.node_tolerance_var)
+        entry_row(roads, 5, "Max node spacing (m, 0 = none):", self.max_node_spacing_var)
+        entry_row(roads, 6, "Road detail / subdivision (BeamNG default 0.1):", self.road_detail_var)
+        entry_row(roads, 7, "Node width scale, all roads (1 = as source, e.g. 0.95):", self.node_width_scale_var,
+                  self._on_junction_roads_change)
+
+        junctions = group("Junctions and extensions", 2)
+        check_row(junctions, 0, "Junctions: roads cross / end on the through road, runoffs extended, no connectors (needs Combine)",
+                  self.junction_roads_var, self._on_junction_roads_change)
+        entry_row(junctions, 1, "Connection radius, junctions and runoffs (m, 0 = unlimited):", self.connect_radius_var,
+                  self._on_junction_roads_change)
+        check_row(junctions, 2, "Keep shoulders and sidewalks only where they connect a shortcut (General road) to a main road",
+                  self.shoulders_near_var, self._on_shoulder_filter_change)
+        entry_row(junctions, 3, "Shoulder extension past the connection (m):", self.shortcut_reach_var,
+                  self._on_shoulder_filter_change)
+        check_row(junctions, 4, "Ignore sidewalks and shoulders (left out of the export entirely)",
+                  self.ignore_shoulders_var, self._on_extension_change)
+        check_row(junctions, 5, "Extend General roads to the nearest traffic road", self.extend_general_var,
+                  self._on_extension_change)
+        check_row(junctions, 6, "General road extensions follow the sidewalk / shoulder connector curve of their end where there is one (smooth source path)",
+                  self.follow_guides_var, self._on_extension_change)
+        entry_row(junctions, 7, "Overlap past the road they meet, junction stems and General roads (m, 0 = none):",
+                  self.junction_overlap_var, self._on_extension_change)
+
+        proof = group("Collision proof", 3)
+        check_row(proof, 0, "Proof junction stems and General road extensions against the base collision walls (a piece through a wall becomes a Decision connector, else it is left out)",
+                  self.proof_var, self._on_proof_change)
+        ttk.Label(proof, text="Base collision walls file (base_walls.json):").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        walls_row = ttk.Frame(proof)
+        walls_row.grid(row=1, column=1, columnspan=2, sticky="ew", pady=3)
+        walls_entry = ttk.Entry(walls_row, textvariable=self.proof_walls_var, width=60)
+        walls_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        walls_entry.bind("<FocusOut>", lambda _e: self._on_proof_change())
+        walls_entry.bind("<Return>", lambda _e: self._on_proof_change())
+        ttk.Button(walls_row, text="Browse...", command=self._browse_walls).pack(side=tk.LEFT, padx=4)
+        for row, (label, var) in enumerate((
+                ("Minimum wall crossing angle (degrees from parallel; shallower crossings run along a barrier):", self.proof_angle_var),
+                ("Height tolerance of the wall test (m):", self.proof_ztol_var),
+                ("Ignore walls lower than (m):", self.proof_height_var),
+                ("Wall safe zone: keep stems and extensions this far from walls (m, 0 = off):", self.safe_zone_var),
+                ("Soften joins: blend length onto the road (m, 0 = off):", self.blend_var),
+                ("Run on along the road after a join (m):", self.run_on_var)), start=2):
+            entry_row(proof, row, label, var, self._on_proof_change)
+
+        bottom = ttk.Frame(split)
+        action_row = ttk.Frame(bottom)
+        action_row.pack(fill=tk.X, pady=(6, 6))
         ttk.Button(action_row, text="Rebuild preview", command=self.rebuild_preview).pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(action_row, text="Validate network", command=self.validate_network).pack(side=tk.LEFT, padx=5)
         ttk.Button(action_row, text="Export items.level.json...", command=self.export_dialog).pack(side=tk.LEFT, padx=5)
-        summary_box = ttk.LabelFrame(outer, text="Network and export diagnostics", padding=5)
+        ttk.Checkbutton(action_row, text="Rebuild preview after every change", variable=self.auto_rebuild_var,
+                        command=self._on_auto_rebuild_change).pack(side=tk.LEFT, padx=(15, 5))
+        ttk.Label(action_row, textvariable=self.stale_var, foreground="#b00020").pack(side=tk.LEFT, padx=5)
+        summary_box = ttk.LabelFrame(bottom, text="Network and export diagnostics", padding=5)
         summary_box.pack(fill=tk.BOTH, expand=True)
-        self.report_text = tk.Text(summary_box, wrap="none", height=20, font=("Consolas", 9))
+        self.report_text = tk.Text(summary_box, wrap="none", height=8, font=("Consolas", 9))
         yscroll = ttk.Scrollbar(summary_box, orient=tk.VERTICAL, command=self.report_text.yview)
         self.report_text.configure(yscrollcommand=yscroll.set)
         yscroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.report_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        split.add(top, weight=4)
+        split.add(bottom, weight=1)
         self._set_report("Open a region .BUN file containing a CARP world grid to begin.")
 
     # ---------- Source and state ----------
@@ -430,7 +528,7 @@ class TrafficNodeEditor(tk.Tk):
         if DEFAULT_OVERRIDES.exists():
             try:
                 data = json.loads(DEFAULT_OVERRIDES.read_text(encoding="utf-8"))
-                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides") if k in data})
+                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
                 self.type_rules = merged_type_rules(self.state_data.get("type_rules"))
                 self.vertical_offset_var.set(str(self.state_data.get("vertical_offset", 150.0)))
                 self.include_decision_connectors_var.set(bool(self.state_data.get("include_decision_connectors", True)))
@@ -449,6 +547,7 @@ class TrafficNodeEditor(tk.Tk):
                 self.extend_general_var.set(bool(self.state_data.get("extend_general", True)))
                 self.junction_overlap_var.set(str(self.state_data.get("junction_overlap", 2.0)))
                 self.follow_guides_var.set(bool(self.state_data.get("follow_guides", False)))
+                self._apply_proof_state()
                 self.override_path = DEFAULT_OVERRIDES
             except (OSError, ValueError, TypeError) as exc:
                 print(f"[traffic_node_editor] Could not load default overrides: {exc}")
@@ -514,9 +613,19 @@ class TrafficNodeEditor(tk.Tk):
         if self.combine_carriageways_var.get():
             export_input, self.carriageway_report = combine_carriageways(self.corridors, combine_connectors=True)
         self.junction_report = {}
+        proof_walls, proof_status = self._proof_walls()
+        proof_settings = self._proof_settings()
+        self.proof_report, self.proof_details, self.proof_markers = {"walls": proof_status}, [], []
+        connectors = None
         if self.combine_carriageways_var.get() and self.junction_roads_var.get():
             export_input, self.junction_report = resolve_junctions(export_input, connect_radius=self._connect_radius(),
                                                                   overlap=self._junction_overlap())
+            connectors = collision_proof.connector_index(self.corridors)
+            export_input, report, markers, details = collision_proof.proof_junction_roads(
+                export_input, self.corridors, proof_walls, proof_settings, connectors)
+            self.proof_report["junction_stems"] = report
+            self.proof_markers += markers
+            self.proof_details += details
         self.export_roads = merge_connected_corridors(export_input, merge_decision=self.merge_connectors_var.get())
         self.shoulder_report = {}
         if self.shoulders_near_var.get():
@@ -525,9 +634,21 @@ class TrafficNodeEditor(tk.Tk):
         self.extension_report = {}
         if self.extend_general_var.get():
             guides = shoulder_guides(self.corridors) if self.follow_guides_var.get() else None
+            export_input_roads = self.export_roads
             self.export_roads, self.extension_report = extend_general_roads(
                 self.export_roads, self._junction_overlap(), max_reach=self._connect_radius(), width_scale=self._width_scale(),
                 guides=guides)
+            straight_roads = None
+            if guides and self.proof_var.get():     # the straight extensions are the alternative to a blocked curved one
+                straight_roads, _unused = extend_general_roads(
+                    export_input_roads, self._junction_overlap(), max_reach=self._connect_radius(),
+                    width_scale=self._width_scale(), guides=None)
+            connectors = connectors or collision_proof.connector_index(self.corridors)
+            self.export_roads, report, markers, details = collision_proof.proof_extensions(
+                self.export_roads, self.corridors, proof_walls, proof_settings, straight_roads, connectors)
+            self.proof_report["general_extensions"] = report
+            self.proof_markers += markers
+            self.proof_details += details
         tolerance, spacing = self._thin_settings()
         self.export_roads, self.thin_report = thin_roads(self.export_roads, tolerance, spacing,
                                                          max(tolerance, 0.5) if tolerance > 0 else None)
@@ -536,8 +657,7 @@ class TrafficNodeEditor(tk.Tk):
         self.export_roads, flipped = preserve_winding(self.export_roads)
         self.winding_report = {"roads_back_in_source_winding": flipped}
         self.export_roads = scale_road_widths(self.export_roads, self._width_scale())
-        self._built_settings = (tolerance, spacing, self.merge_connectors_var.get(), self._width_scale(), self._connect_radius(),
-                                self.shoulders_near_var.get(), self._shortcut_reach(), *self._extension_settings())
+        self._built_settings = self._settings_signature()
         self.merge_warnings = []  # ambiguous source-graph joins intentionally stay split
         self.corridor_by_key = {c["source_key"]: c for c in self.corridors}
         if hasattr(self, "filter_combo"):
@@ -560,6 +680,7 @@ class TrafficNodeEditor(tk.Tk):
             return
         started = time.perf_counter()
         self._rebuild()
+        self.stale_var.set("")
         if fit or self.scale <= 0:
             self.fit_to_view()
         else:
@@ -668,6 +789,15 @@ class TrafficNodeEditor(tk.Tk):
                 if self.layer_vars["labels"].get() and self.scale > 0.05 and len(canvas_pts) > 2:
                     midp = canvas_pts[len(canvas_pts)//2]
                     self.canvas.create_text(midp[0], midp[1], text=f"{c['segment_index']}:{c['zone_index']}", fill="#eeeeee", font=("TkDefaultFont", 7))
+
+        if self.layer_vars["proof"].get():
+            for marker in self.proof_markers:     # where a stem or extension ran through a base collision wall
+                if not (vx0 <= marker["x"] <= vx1 and vy0 <= marker["y"] <= vy1):
+                    continue
+                cx, cy = self._canvas_xy(marker["x"], marker["y"])
+                color = {"through": "#ff9f1c", "close": "#ffe14d"}.get(marker["kind"], "#ff3b3b")
+                self.canvas.create_line(cx-5, cy-5, cx+5, cy+5, fill=color, width=2, tags=("proof",))
+                self.canvas.create_line(cx-5, cy+5, cx+5, cy-5, fill=color, width=2, tags=("proof",))
 
         if self.layer_vars["junctions"].get():
             for ni, node in enumerate(self.network.nodes):
@@ -1106,7 +1236,7 @@ class TrafficNodeEditor(tk.Tk):
         if path:
             try:
                 data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides") if k in data})
+                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
                 self.type_rules = merged_type_rules(self.state_data.get("type_rules"))
                 self.vertical_offset_var.set(str(self.state_data.get("vertical_offset", 150.0)))
                 self.include_decision_connectors_var.set(bool(self.state_data.get("include_decision_connectors", True)))
@@ -1125,6 +1255,7 @@ class TrafficNodeEditor(tk.Tk):
                 self.extend_general_var.set(bool(self.state_data.get("extend_general", True)))
                 self.junction_overlap_var.set(str(self.state_data.get("junction_overlap", 2.0)))
                 self.follow_guides_var.set(bool(self.state_data.get("follow_guides", False)))
+                self._apply_proof_state()
                 self.override_path = pathlib.Path(path)
                 self._dirty = False
                 self.rebuild_preview()
@@ -1141,7 +1272,7 @@ class TrafficNodeEditor(tk.Tk):
     def _on_decision_connector_change(self):
         self.state_data["include_decision_connectors"] = self.include_decision_connectors_var.get()
         self._dirty = True
-        self.rebuild_preview()
+        self._export_settings_changed()
 
     def _thin_settings(self):
         """Node tolerance and max spacing in metres from the Exporter tab (0 turns it off)."""
@@ -1192,9 +1323,99 @@ class TrafficNodeEditor(tk.Tk):
         except ValueError:
             return 2.0
 
+    def _proof_number(self, var, default, low=0.0):
+        try:
+            value = float(var.get())
+            return value if math.isfinite(value) and value >= low else default
+        except ValueError:
+            return default
+
+    def _proof_settings(self):
+        return collision_proof.ProofSettings(
+            overlap=self._junction_overlap(), min_angle=self._proof_number(self.proof_angle_var, 25.0),
+            z_tol=self._proof_number(self.proof_ztol_var, 3.0), min_height=self._proof_number(self.proof_height_var, 1.0),
+            blend=self._proof_number(self.blend_var, 10.0), run_on=self._proof_number(self.run_on_var, 6.0),
+            safe_zone=self._proof_number(self.safe_zone_var, 1.5))
+
+    def _proof_walls(self):
+        """(wall index, status text): no walls (nothing blocks, joins are only softened) when the proof is off or the file is missing."""
+        if not self.proof_var.get():
+            return collision_proof.NO_WALLS, "off"
+        path = self.proof_walls_var.get().strip()
+        if not path or not pathlib.Path(path).is_file():
+            return collision_proof.NO_WALLS, f"wall file not found: {path or '(none set)'}"
+        try:
+            return collision_proof.load_walls(path), f"walls: {path}"
+        except (OSError, ValueError, KeyError) as exc:
+            return collision_proof.NO_WALLS, f"wall file could not be read: {exc}"
+
+    def _proof_signature(self):
+        s = self._proof_settings()
+        return (self.proof_var.get(), self.proof_walls_var.get().strip(), s.min_angle, s.z_tol, s.min_height, s.blend, s.run_on, s.safe_zone)
+
     def _extension_settings(self):
         return (self.ignore_shoulders_var.get(), self.extend_general_var.get(), self._junction_overlap(),
-                self.follow_guides_var.get())
+                self.follow_guides_var.get(), *self._proof_signature())
+
+    def _apply_proof_state(self):
+        d = self.state_data
+        self.proof_var.set(bool(d.get("proof_collision", False)))
+        self.proof_walls_var.set(str(d.get("proof_walls", DEFAULT_WALLS)))
+        self.proof_angle_var.set(str(d.get("proof_angle", 25.0)))
+        self.proof_ztol_var.set(str(d.get("proof_ztol", 3.0)))
+        self.proof_height_var.set(str(d.get("proof_min_height", 1.0)))
+        self.blend_var.set(str(d.get("soften_blend", 10.0)))
+        self.run_on_var.set(str(d.get("run_on", 6.0)))
+        self.safe_zone_var.set(str(d.get("safe_zone", 1.5)))
+        self.auto_rebuild_var.set(bool(d.get("auto_rebuild", False)))
+
+    def _browse_walls(self):
+        path = filedialog.askopenfilename(title="Base collision walls (base_walls.json)",
+                                          filetypes=[("Base walls", "base_walls.json *.json"), ("All files", "*.*")])
+        if path:
+            self.proof_walls_var.set(path)
+            self._on_proof_change()
+
+    def _on_proof_change(self):
+        s = self._proof_settings()
+        self.state_data.update({"proof_collision": self.proof_var.get(), "proof_walls": self.proof_walls_var.get().strip(),
+                                "proof_angle": s.min_angle, "proof_ztol": s.z_tol, "proof_min_height": s.min_height,
+                                "soften_blend": s.blend, "run_on": s.run_on, "safe_zone": s.safe_zone})
+        self._export_settings_changed()
+
+    def _on_auto_rebuild_change(self):
+        self.state_data["auto_rebuild"] = self.auto_rebuild_var.get()
+        self._dirty = True
+        self._export_settings_changed()
+
+    def _settings_signature(self):
+        """Every setting that changes what a rebuild produces (the preview is stale when this differs from the one it was built with)."""
+        return (*self._thin_settings(), self.merge_connectors_var.get(), self._width_scale(), self._connect_radius(),
+                self.shoulders_near_var.get(), self._shortcut_reach(), *self._extension_settings(),
+                self.include_decision_connectors_var.get(), self.combine_carriageways_var.get(), self.junction_roads_var.get())
+
+    def _preview_is_stale(self):
+        if not self.preview:
+            return False
+        try:
+            return (float(self.vertical_offset_var.get()) != self.preview["vertical_offset"]
+                    or self._built_settings != self._settings_signature())
+        except ValueError:
+            return True
+
+    def _refresh_stale(self):
+        stale = self._preview_is_stale()
+        self.stale_var.set("Settings changed - press Rebuild preview" if stale else "")
+        if stale:
+            self.perf_var.set("Preview out of date: rebuild it in the Exporter tab")
+        return stale
+
+    def _export_settings_changed(self):
+        """An export setting changed: persist it (save overrides keeps it) and mark the preview out of date. It is only
+        rebuilt when asked, on export, or when "Rebuild preview after every change" is on."""
+        self._dirty = True
+        if self._refresh_stale() and self.auto_rebuild_var.get():
+            self.rebuild_preview()
 
     def _on_extension_change(self):
         self.state_data["ignore_shoulders"] = self.ignore_shoulders_var.get()
@@ -1202,13 +1423,13 @@ class TrafficNodeEditor(tk.Tk):
         self.state_data["junction_overlap"] = self._junction_overlap()
         self.state_data["follow_guides"] = self.follow_guides_var.get()
         self._dirty = True
-        self.rebuild_preview()
+        self._export_settings_changed()
 
     def _on_shoulder_filter_change(self):
         self.state_data["shoulders_near_shortcuts"] = self.shoulders_near_var.get()
         self.state_data["shortcut_reach"] = self._shortcut_reach()
         self._dirty = True
-        self.rebuild_preview()
+        self._export_settings_changed()
 
     def _on_junction_roads_change(self):
         self.state_data["junction_roads"] = self.junction_roads_var.get()
@@ -1217,17 +1438,17 @@ class TrafficNodeEditor(tk.Tk):
         self.state_data["shoulders_near_shortcuts"] = self.shoulders_near_var.get()
         self.state_data["shortcut_reach"] = self._shortcut_reach()
         self._dirty = True
-        self.rebuild_preview()
+        self._export_settings_changed()
 
     def _on_merge_connectors_change(self):
         self.state_data["merge_connectors"] = self.merge_connectors_var.get()
         self._dirty = True
-        self.rebuild_preview()
+        self._export_settings_changed()
 
     def _on_combine_carriageways_change(self):
         self.state_data["combine_carriageways"] = self.combine_carriageways_var.get()
         self._dirty = True
-        self.rebuild_preview()
+        self._export_settings_changed()
 
     def set_vertical_offset(self):
         current = self.vertical_offset_var.get()
@@ -1280,6 +1501,14 @@ class TrafficNodeEditor(tk.Tk):
         lines.append(f"General roads extended to the nearest traffic road: {self.extend_general_var.get()} (overlap {self._junction_overlap()} m, follow sidewalk/shoulder paths: {self.follow_guides_var.get()})")
         for k, v in getattr(self, "extension_report", {}).items():
             lines.append(f"  {k}: {v}")
+        lines.append(f"Collision proof: {self.proof_var.get()} ({getattr(self, 'proof_report', {}).get('walls', 'off')}); soften joins {self._proof_settings().blend} m, run on {self._proof_settings().run_on} m")
+        for part in ("junction_stems", "general_extensions"):
+            if part in getattr(self, "proof_report", {}):
+                lines.append(f"  {part}: {self.proof_report[part]}")
+        for d in getattr(self, "proof_details", [])[:60]:
+            lines.append(f"    {d['road']}: {d['action']} (crossing angle {', '.join(str(c['angle']) for c in d['crossings'])})")
+        if len(getattr(self, "proof_details", [])) > 60:
+            lines.append(f"    ... {len(self.proof_details) - 60} more in the export report")
         lines.append(f"Shoulders only near a shortcut: {self.shoulders_near_var.get()} (reach {self._shortcut_reach()} m)")
         for k, v in getattr(self, "shoulder_report", {}).items():
             lines.append(f"  {k}: {v}")
@@ -1323,9 +1552,7 @@ class TrafficNodeEditor(tk.Tk):
             if not math.isfinite(texture_length) or texture_length <= 0:
                 raise ValueError("Texture length must be positive and finite.")
             vertical_offset = float(self.vertical_offset_var.get())
-            if vertical_offset != self.preview["vertical_offset"] or self._built_settings != (
-                    *self._thin_settings(), self.merge_connectors_var.get(), self._width_scale(), self._connect_radius(),
-                    self.shoulders_near_var.get(), self._shortcut_reach(), *self._extension_settings()):
+            if self._preview_is_stale():
                 self.rebuild_preview()
         except ValueError as exc:
             messagebox.showerror("Export settings", str(exc)); return
@@ -1365,6 +1592,8 @@ class TrafficNodeEditor(tk.Tk):
                       "junction_overlap": self._junction_overlap(),
                       "follow_guides": self.follow_guides_var.get(),
                       "general_extensions": self.extension_report,
+                      "collision_proof": {"enabled": self.proof_var.get(), "walls_file": self.proof_walls_var.get().strip(),
+                                          "report": self.proof_report, "pieces": self.proof_details},
                       "junction_roads": self.junction_roads_var.get() and self.combine_carriageways_var.get(),
                       "junctions": self.junction_report,
                       "node_thinning": {"tolerance": self._thin_settings()[0], "max_spacing": self._thin_settings()[1],
