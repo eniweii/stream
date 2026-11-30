@@ -255,7 +255,7 @@ def expand_pattern_overrides(network, patterns):
 
 
 def build_corridors(network, type_rules=None, overrides=None, *, patterns=None, vertical_offset=150.0,
-                    curve_steps=10, include_decision_connectors=False):
+                    curve_steps=10, include_decision_connectors=False, transition_higher=False):
     """Produce corridor dictionary including editable metadata and BeamNG-ready nodes.
 
     Overrides are keyed by override_key(segment array index, oriented zone index).
@@ -314,8 +314,11 @@ def build_corridors(network, type_rules=None, overrides=None, *, patterns=None, 
             has_class_override = "classification" in ov
             classification = str(ov.get("classification", rule_a.get("label", f"Type {za['type']}")))
             selected_class_rule = next((r for r in rules.values() if str(r.get("label", "")) == classification), rule_a)
-            drivability_default = min(float(rule_a.get("drivability", -1.0)),
-                                      float(rule_b.get("drivability", -1.0)))
+            # A zone that changes type across its segment (for example a General road that turns into
+            # a shoulder at a junction) takes the lower endpoint drivability, or the higher one when
+            # transition_higher is set, so a non-drivable end type no longer cuts the road off.
+            drivability_default = (max if transition_higher else min)(float(rule_a.get("drivability", -1.0)),
+                                                                      float(rule_b.get("drivability", -1.0)))
             drivability = float(ov.get("drivability", drivability_default))
             width_scale = max(0.05, float(ov.get("width_scale", 1.0)))
             offset_delta = float(ov.get("offset_delta", 0.0))
@@ -329,7 +332,7 @@ def build_corridors(network, type_rules=None, overrides=None, *, patterns=None, 
                 type_transitions += 1
                 warnings.append({"kind": "zone_type_transition", "segment": seg_i, "zone": zi,
                                  "start_type": za["type"], "end_type": zb["type"],
-                                 "message": "Zone classification changes across this segment; using the lower endpoint drivability."})
+                                 "message": "Zone classification changes across this segment; using the %s endpoint drivability." % ("higher" if transition_higher else "lower")})
             if za["side"] != zb["side"]:
                 warnings.append({"kind": "zone_side_transition", "segment": seg_i, "zone": zi,
                                  "start_side": za["side"], "end_side": zb["side"],

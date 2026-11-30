@@ -127,6 +127,8 @@ class TrafficNodeEditor(tk.Tk):
         # CARP decision segments carry actual curved turning movements. Include
         # eligible ones by default; users can disable them for comparison.
         self.include_decision_connectors_var = tk.BooleanVar(value=True)
+        # A zone that changes type across a segment (General road into shoulder): higher endpoint drivability.
+        self.transition_higher_var = tk.BooleanVar(value=False)
         # Opposing traffic lanes of a segment as one two-way DecalRoad (dead median inside the width).
         self.combine_carriageways_var = tk.BooleanVar(value=False)
         self.carriageway_report = {}
@@ -181,6 +183,7 @@ class TrafficNodeEditor(tk.Tk):
             "overrides": {},
             "patterns": [],
             "include_decision_connectors": True,
+            "transition_higher": False,
             "over_objects": True,
         }
         self.type_rules = merged_type_rules()
@@ -459,6 +462,8 @@ class TrafficNodeEditor(tk.Tk):
         body.bind("<Configure>", lambda e: explain.configure(wraplength=max(300, e.width - 60)), add="+")
         check_row(roads, 3, "Merge junction connectors into the roads they connect (unique links only)",
                   self.merge_connectors_var, self._on_merge_connectors_change)
+        check_row(roads, 8, "Zone type change: use the higher drivability (keeps a General road connected where it turns into a shoulder)",
+                  self.transition_higher_var, self._on_transition_higher_change)
         entry_row(roads, 4, "Node tolerance (m, 0 = keep every node):", self.node_tolerance_var)
         entry_row(roads, 5, "Max node spacing (m, 0 = none):", self.max_node_spacing_var)
         entry_row(roads, 6, "Road detail / subdivision (BeamNG default 0.1):", self.road_detail_var)
@@ -528,10 +533,11 @@ class TrafficNodeEditor(tk.Tk):
         if DEFAULT_OVERRIDES.exists():
             try:
                 data = json.loads(DEFAULT_OVERRIDES.read_text(encoding="utf-8"))
-                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
+                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "transition_higher", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
                 self.type_rules = merged_type_rules(self.state_data.get("type_rules"))
                 self.vertical_offset_var.set(str(self.state_data.get("vertical_offset", 150.0)))
                 self.include_decision_connectors_var.set(bool(self.state_data.get("include_decision_connectors", True)))
+                self.transition_higher_var.set(bool(self.state_data.get("transition_higher", False)))
                 self.over_objects_var.set(bool(self.state_data.get("over_objects", True)))
                 self.combine_carriageways_var.set(bool(self.state_data.get("combine_carriageways", False)))
                 self.node_tolerance_var.set(str(self.state_data.get("node_tolerance", 0.3)))
@@ -598,7 +604,8 @@ class TrafficNodeEditor(tk.Tk):
         self.preview = build_corridors(self.network, self.type_rules, self.state_data.get("overrides", {}),
                                        patterns=self.state_data.get("patterns", []),
                                        vertical_offset=vertical_offset, curve_steps=10,
-                                       include_decision_connectors=self.include_decision_connectors_var.get())
+                                       include_decision_connectors=self.include_decision_connectors_var.get(),
+                                       transition_higher=self.transition_higher_var.get())
         # The exact Zone-mode geometry is authoritative for export. Harmonize
         # endpoints by (CARP source node, raw profile-zone ID) before rendering
         # or stitching, so visible zones, DecalRoad nodes, and autoJunctions agree.
@@ -1207,6 +1214,7 @@ class TrafficNodeEditor(tk.Tk):
         self.state_data["type_rules"] = copy.deepcopy(self.type_rules)
         self.state_data["source_file"] = str(self.world_path) if self.world_path else self.state_data.get("source_file")
         self.state_data["include_decision_connectors"] = self.include_decision_connectors_var.get()
+        self.state_data["transition_higher"] = self.transition_higher_var.get()
         self.state_data["over_objects"] = self.over_objects_var.get()
         self.state_data["combine_carriageways"] = self.combine_carriageways_var.get()
         self.state_data["merge_connectors"] = self.merge_connectors_var.get()
@@ -1236,10 +1244,11 @@ class TrafficNodeEditor(tk.Tk):
         if path:
             try:
                 data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
+                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "transition_higher", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
                 self.type_rules = merged_type_rules(self.state_data.get("type_rules"))
                 self.vertical_offset_var.set(str(self.state_data.get("vertical_offset", 150.0)))
                 self.include_decision_connectors_var.set(bool(self.state_data.get("include_decision_connectors", True)))
+                self.transition_higher_var.set(bool(self.state_data.get("transition_higher", False)))
                 self.over_objects_var.set(bool(self.state_data.get("over_objects", True)))
                 self.combine_carriageways_var.set(bool(self.state_data.get("combine_carriageways", False)))
                 self.node_tolerance_var.set(str(self.state_data.get("node_tolerance", 0.3)))
@@ -1268,6 +1277,11 @@ class TrafficNodeEditor(tk.Tk):
         self.state_data["over_objects"] = self.over_objects_var.get()
         self._dirty = True
         self.status_var.set(f"Export setting changed: overObjects={self.over_objects_var.get()} (save overrides to persist)")
+
+    def _on_transition_higher_change(self):
+        self.state_data["transition_higher"] = self.transition_higher_var.get()
+        self._dirty = True
+        self._export_settings_changed()
 
     def _on_decision_connector_change(self):
         self.state_data["include_decision_connectors"] = self.include_decision_connectors_var.get()
@@ -1392,7 +1406,7 @@ class TrafficNodeEditor(tk.Tk):
         """Every setting that changes what a rebuild produces (the preview is stale when this differs from the one it was built with)."""
         return (*self._thin_settings(), self.merge_connectors_var.get(), self._width_scale(), self._connect_radius(),
                 self.shoulders_near_var.get(), self._shortcut_reach(), *self._extension_settings(),
-                self.include_decision_connectors_var.get(), self.combine_carriageways_var.get(), self.junction_roads_var.get())
+                self.include_decision_connectors_var.get(), self.transition_higher_var.get(), self.combine_carriageways_var.get(), self.junction_roads_var.get())
 
     def _preview_is_stale(self):
         if not self.preview:
@@ -1492,6 +1506,7 @@ class TrafficNodeEditor(tk.Tk):
         lines.append(f"Geometry source: Zones-mode profile-zone nodes; node widths are inherited from zone widths")
         lines.append(f"overObjects: {self.over_objects_var.get()}")
         lines.append(f"Decision connectors included: {self.include_decision_connectors_var.get()}")
+        lines.append(f"Zone type change uses higher drivability: {self.transition_higher_var.get()}")
         lines.append(f"Combine lanes into one DecalRoad: {self.combine_carriageways_var.get()}")
         lines.append(f"Node width scale: {self._width_scale()}")
         lines.append(f"Merge junction connectors: {self.merge_connectors_var.get()}")
@@ -1578,6 +1593,7 @@ class TrafficNodeEditor(tk.Tk):
                       "warnings": self.preview["warnings"], "material": material,
                       "overObjects": self.over_objects_var.get(),
                       "include_decision_connectors": self.include_decision_connectors_var.get(),
+                      "transition_higher": self.transition_higher_var.get(),
                       "combine_carriageways": self.combine_carriageways_var.get(),
                       "merge_connectors": self.merge_connectors_var.get(),
                       "detail": self._road_detail(),

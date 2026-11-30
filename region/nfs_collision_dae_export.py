@@ -51,6 +51,10 @@ Each material has a flat viewport color from its name, to tell surfaces apart in
 collision_surface_materials.json lists every material with its raw hash and an empty
 "groundType" to fill in; an existing file keeps the groundType values already entered.
 
+Group walls (window checkbox / --group-walls): group_walls.json, every barrier wall edge of the
+barrier groups (group number above 0) in NFS world coordinates with 3D heights, plus the
+group number -> key table; works alone or together with the base sample mode.
+
 Base sample mode (window checkbox / --base-merged): only group 0 (no barrier groups), every
 section merged into one base_all.dae, plus base_walls.json (all wall edges, NFS world coordinates)
 for the road path collision proof. Group keys are not read in this mode.
@@ -166,15 +170,26 @@ def parse_section_filter(text):
     return numbers
 
 
+def _wall_row(pack, ci, a, b, y_bottom, y_top, surface):
+    return {'section': pack.section_number, 'instance': ci.instance_id,
+            'group': ci.group_number,
+            'ax': round(a[0], 3), 'az': round(a[2], 3),
+            'bx': round(b[0], 3), 'bz': round(b[2], 3),
+            'yBot': round(y_bottom, 3), 'yTop': round(y_top, 3),
+            'surface': surface[0]}
+
+
 def build_shapes(packs, sections=None, strips=True, walls=True, double_sided_walls=False,
                  vertical_offset=DEFAULT_VERTICAL_OFFSET, progress=None, names=None,
-                 base_merged=False, wall_rows=None):
+                 base_merged=False, wall_rows=None, group_wall_rows=None):
     """One Shape per (section, group number). Returns (shapes, stats). shapes is sorted by
     section, then group (base first). names is {vlt hash: surface name} (default: the VLT
     dictionary of hashes_main.txt).
     base_merged: only group 0 (no barrier groups), every section in ONE shape (section None,
     named base_all). wall_rows (a list, optional): receives one dict per barrier wall edge in
-    NFS world coordinates (x, z across, y up), see write_base_walls."""
+    NFS world coordinates (x, z across, y up), see write_base_walls. group_wall_rows (a list,
+    optional): receives the same rows for the barrier groups (group number above 0), also in
+    base_merged mode, where those groups still produce no shape."""
     if names is None:
         names = load_vlt_dictionary()
 
@@ -193,6 +208,16 @@ def build_shapes(packs, sections=None, strips=True, walls=True, double_sided_wal
                 stats['no_article'] += 1
                 continue
             if base_merged and ci.group_number != 0:
+                if group_wall_rows is not None and walls:
+                    position = true_position(ci)
+                    for edge in article.edges:
+                        a = local_to_world(ci, edge.minimum, position)
+                        b = local_to_world(ci, edge.maximum, position)
+                        y_bottom, y_top = min(a[1], b[1]), max(a[1], b[1])
+                        if y_top - y_bottom < MIN_WALL_HEIGHT or (a[0] == b[0] and a[2] == b[2]):
+                            continue
+                        group_wall_rows.append(_wall_row(pack, ci, a, b, y_bottom, y_top,
+                                                         surface_of(article, edge.surface)))
                 stats['skipped_group_instances'] += 1
                 continue
             stats['instances'] += 1
@@ -240,14 +265,13 @@ def build_shapes(packs, sections=None, strips=True, walls=True, double_sided_wal
                     p2 = to_beamng((b[0], y_top, b[2]), vertical_offset)
                     p3 = to_beamng((a[0], y_top, a[2]), vertical_offset)
                     surface = surface_of(article, edge.surface)
-                    if wall_rows is not None:
-                        wall_rows.append({
-                            'section': pack.section_number, 'instance': ci.instance_id,
-                            'group': ci.group_number,
-                            'ax': round(a[0], 3), 'az': round(a[2], 3),
-                            'bx': round(b[0], 3), 'bz': round(b[2], 3),
-                            'yBot': round(y_bottom, 3), 'yTop': round(y_top, 3),
-                            'surface': surface[0]})
+                    if wall_rows is not None or (group_wall_rows is not None
+                                                 and ci.group_number != 0):
+                        row = _wall_row(pack, ci, a, b, y_bottom, y_top, surface)
+                        if wall_rows is not None:
+                            wall_rows.append(row)
+                        if group_wall_rows is not None and ci.group_number != 0:
+                            group_wall_rows.append(row)
 
                     # Match WCollisionBarrier::GetNormal in WCollision.h. In NFS space
                     # the barrier normal is (delta_z, 0, -delta_x); after the NFS -> BeamNG
@@ -422,22 +446,47 @@ def write_base_walls(out_folder, rows, sections=None):
         json.dump(data, f, separators=(',', ':'))
 
 
+def write_group_walls(out_folder, rows, keys, sections=None):
+    """group_walls.json: every barrier wall edge of the barrier groups (group number above 0),
+    same fields and frame as base_walls.json (NFS world x, z across, y up, no vertical offset).
+    groups maps each group number found in the rows to its region file key (hex, the hash the
+    race barrier lists use) and resolved name when the region file was given."""
+    groups = {}
+    for number in sorted({r['group'] for r in rows}):
+        entry = {}
+        if number in keys:
+            entry['key'], resolved = keys[number]
+            if resolved:
+                entry['name'] = resolved
+        groups[str(number)] = entry
+    data = {'tool': TOOL_NAME, 'coordinates': 'NFS world (x, y up, z); BeamNG = (z, -x, y + offset)',
+            'sections': sorted(sections) if sections else 'all', 'count': len(rows),
+            'groups': groups, 'walls': rows}
+    with open(os.path.join(out_folder, 'group_walls.json'), 'w', encoding='utf-8',
+              newline='\n') as f:
+        json.dump(data, f, separators=(',', ':'))
+
+
 def export_collision(stream_path, out_folder, region_path=None, sections=None, strips=True,
                      walls=True, double_sided_walls=False,
                      vertical_offset=DEFAULT_VERTICAL_OFFSET, log=print, progress=None, names=None,
-                     base_merged=False):
+                     base_merged=False, group_walls=False):
     """Writes every shape as a DAE plus collision_index.json and
     collision_surface_materials.json to out_folder. Returns a summary dict. log(text) and
     progress(phase, done, total) are optional callbacks; names is {vlt hash: name}.
     base_merged: the base collision sample, group 0 only (no barrier groups) of every section
-    merged into base_all.dae, plus base_walls.json (the wall edges, for the road path proof)."""
+    merged into base_all.dae, plus base_walls.json (the wall edges, for the road path proof).
+    group_walls: also write group_walls.json, the wall edges of the barrier groups with the
+    group key table (needs the region file for the keys); works with or without base_merged."""
     packs = _packs_for(stream_path, log)
     log(f"{len(packs)} collision pack(s) in the file.")
     wall_rows = [] if (base_merged and walls) else None
+    group_rows = [] if (group_walls and walls) else None
     shapes, stats = build_shapes(packs, sections, strips, walls, double_sided_walls,
-                                 vertical_offset, progress, names, base_merged, wall_rows)
+                                 vertical_offset, progress, names, base_merged, wall_rows,
+                                 group_rows)
     keys = {}
-    if region_path and not base_merged:
+    if region_path and (not base_merged or group_rows is not None):
         log(f"Reading groups from {region_path} ...")
         keys = _group_keys(region_path)
 
@@ -476,6 +525,14 @@ def export_collision(stream_path, out_folder, region_path=None, sections=None, s
     if wall_rows is not None:
         write_base_walls(out_folder, wall_rows, sections)
         log(f"{len(wall_rows)} wall edge(s) in base_walls.json")
+    if group_rows is not None:
+        write_group_walls(out_folder, group_rows, keys, sections)
+        log(f"{len(group_rows)} wall edge(s) of {len({r['group'] for r in group_rows})} barrier "
+            f"group(s) in group_walls.json")
+        if not keys:
+            log("No region file given: group_walls.json has the group numbers but no keys.")
+    elif group_walls:
+        log("Group walls need the barrier walls option; group_walls.json was not written.")
     if base_merged:
         log(f"Base only: {stats['skipped_group_instances']} barrier group instance(s) left out.")
     material_summary = _write_material_list(out_folder, index)
@@ -488,7 +545,7 @@ def export_collision(stream_path, out_folder, region_path=None, sections=None, s
                                     'groupCollision': 'group_triggered_only'},
                 'verticalOffset': vertical_offset,
                 'options': {'strips': strips, 'walls': walls, 'doubleSidedWalls': double_sided_walls,
-                            'baseMerged': base_merged,
+                            'baseMerged': base_merged, 'groupWalls': group_walls,
                             'sections': sorted(sections) if sections else 'all'},
                 'summary': summary, 'shapes': index}
     with open(os.path.join(out_folder, 'collision_index.json'), 'w', encoding='utf-8') as f:
@@ -538,6 +595,7 @@ def run_window():
             # which creates coincident reverse-wound wall faces. Persist the new choice separately.
             self.double_var = tk.BooleanVar(value=s.get('double_sided_walls_v2', False))
             self.base_var = tk.BooleanVar(value=s.get('base_merged', False))
+            self.group_var = tk.BooleanVar(value=s.get('group_walls', False))
             self.status_var = tk.StringVar(value='Ready')
             self.events = queue.Queue()
             self.busy = False
@@ -582,6 +640,10 @@ def run_window():
                                  '+ base_walls.json',
                             variable=self.base_var).grid(row=5, column=0, columnspan=2, sticky='w',
                                                          pady=(6, 0))
+            ttk.Checkbutton(options,
+                            text='Group walls (barrier groups, 3D, with group keys): group_walls.json',
+                            variable=self.group_var).grid(row=6, column=0, columnspan=2,
+                                                          sticky='w')
 
             actions = ttk.Frame(body)
             actions.grid(row=4, column=0, columnspan=3, sticky='ew')
@@ -629,6 +691,7 @@ def run_window():
                           'strips': self.strips_var.get(), 'walls': self.walls_var.get(),
                           'double_sided_walls': self.double_var.get(),
                           'base_merged': self.base_var.get(),
+                          'group_walls': self.group_var.get(),
                           'vertical_offset': float(self.offset_var.get())}
             except ValueError:
                 messagebox.showerror('Collision DAE export',
@@ -659,7 +722,8 @@ def run_window():
                     'offset': self.offset_var.get(), 'strips': self.strips_var.get(),
                     'walls': self.walls_var.get(),
                     'double_sided_walls_v2': self.double_var.get(),
-                    'base_merged': self.base_var.get()}
+                    'base_merged': self.base_var.get(),
+                    'group_walls': self.group_var.get()}
             try:
                 _settings_path().write_text(json.dumps(data, indent=1), encoding='utf-8')
             except OSError:
@@ -716,6 +780,9 @@ def main(argv=None):
     ap.add_argument('--base-merged', action='store_true',
                     help="base collision only (group 0, no barrier groups), all sections in one "
                          "base_all.dae, plus base_walls.json")
+    ap.add_argument('--group-walls', action='store_true',
+                    help="also write group_walls.json: the barrier group wall edges with the "
+                         "group key table (use with the region file for the keys)")
     wall_sides = ap.add_mutually_exclusive_group()
     wall_sides.add_argument('--double-sided-walls', dest='double_sided_walls', action='store_true',
                             help='add overlapping reverse-wound copies of each barrier quad')
@@ -733,7 +800,7 @@ def main(argv=None):
                      not args.no_strips, not args.no_walls, args.double_sided_walls,
                      args.vertical_offset, log=lambda text: print(f"[{TOOL_NAME}] {text}"),
                      names=load_vlt_dictionary(args.hashes) if args.hashes else None,
-                     base_merged=args.base_merged)
+                     base_merged=args.base_merged, group_walls=args.group_walls)
 
 
 if __name__ == '__main__':
