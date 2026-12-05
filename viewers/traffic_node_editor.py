@@ -19,7 +19,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog, colorchooser
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-for _folder in ("common", "region", "scenery", "solids_materials", "beamng"):
+for _folder in ("common", "region", "scenery", "solids_materials", "beamng", "gameplay"):
     _path = str(ROOT / _folder)
     if _path not in sys.path:
         sys.path.insert(0, _path)
@@ -32,6 +32,8 @@ from traffic_corridors import (  # noqa: E402
     preserve_winding, drop_shoulders, extend_general_roads, shoulder_guides,
 )
 import collision_proof  # noqa: E402
+from node_links import add_node_links, straighten_general_extensions  # noqa: E402
+import race_route_order  # noqa: E402
 from traffic_node_exporter import write_items_level, write_source_manifest  # noqa: E402
 try:  # Use the repository's shared output-path convention.
     from nfs_outputs import out_dir, out_path
@@ -46,6 +48,10 @@ try:  # where the collision exporter's "Base collision only, merged" option writ
     DEFAULT_WALLS = str(out_dir("nfs_collision_dae_export") / "collision" / "base_walls.json")
 except NameError:
     DEFAULT_WALLS = ""
+try:  # where gameplay/race_scan.py writes races.tsv and race_objects.tsv
+    DEFAULT_RACE_SCAN = str(out_dir("race_scan"))
+except NameError:
+    DEFAULT_RACE_SCAN = ""
 DEFAULT_PATTERNS = DEFAULT_DATA_DIR / "patterns.json"
 
 
@@ -149,9 +155,14 @@ class TrafficNodeEditor(tk.Tk):
         self.junction_overlap_var = tk.StringVar(value="2")    # metres a stem / extension runs past the middle of the road it meets
         self.follow_guides_var = tk.BooleanVar(value=False)    # extensions follow the sidewalk/shoulder Decision connector at their end node
         self.extension_report = {}
+        self.node_links_var = tk.BooleanVar(value=False)       # decision segments become straight links between their nodes (thinned per junction)
+        self.node_link_ratio_var = tk.StringVar(value="1.5")  # a link is left out when the kept links give a route to it within this factor
+        self.node_link_report = {}
         # Collision proof: stems and General road extensions are tested against the base collision walls
         self.proof_var = tk.BooleanVar(value=False)
         self.proof_walls_var = tk.StringVar(value=DEFAULT_WALLS)
+        self.game_folder_var = tk.StringVar(value="")   # GLOBAL folder with the attribute bins; empty = use the race scan files as they are
+        self.race_scan_var = tk.StringVar(value=DEFAULT_RACE_SCAN)   # folder with races.tsv and race_objects.tsv; the route order file is written there
         self.proof_angle_var = tk.StringVar(value="25")       # smallest crossing angle (degrees from parallel) that blocks
         self.proof_ztol_var = tk.StringVar(value="3")         # height tolerance of the wall test (m)
         self.proof_height_var = tk.StringVar(value="1")       # walls lower than this are ignored (m)
@@ -444,7 +455,27 @@ class TrafficNodeEditor(tk.Tk):
             ttk.Checkbutton(box, text=text, variable=var, command=command).grid(
                 row=row, column=0, columnspan=3, sticky="w", pady=3)
 
-        output = group("Output", 0)
+        race = group("Race routes", 0)
+        ttk.Label(race, text="Game folder (attributes.bin, fe_attrib.bin, gameplay.bin):").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=3)
+        game_row = ttk.Frame(race)
+        game_row.grid(row=0, column=1, columnspan=2, sticky="ew", pady=3)
+        game_entry = ttk.Entry(game_row, textvariable=self.game_folder_var, width=60)
+        game_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        game_entry.bind("<FocusOut>", lambda _e: self._on_race_scan_change())
+        game_entry.bind("<Return>", lambda _e: self._on_race_scan_change())
+        ttk.Button(game_row, text="Browse...", command=self._browse_game_folder).pack(side=tk.LEFT, padx=4)
+        ttk.Label(race, text="Race scan folder (races.tsv, race_objects.tsv):").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
+        race_row = ttk.Frame(race)
+        race_row.grid(row=1, column=1, columnspan=2, sticky="ew", pady=3)
+        race_entry = ttk.Entry(race_row, textvariable=self.race_scan_var, width=60)
+        race_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        race_entry.bind("<FocusOut>", lambda _e: self._on_race_scan_change())
+        race_entry.bind("<Return>", lambda _e: self._on_race_scan_change())
+        ttk.Button(race_row, text="Browse...", command=self._browse_race_scan).pack(side=tk.LEFT, padx=4)
+        ttk.Button(race, text="Write race route order", command=self.write_race_route_order).grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Label(race, text="With a game folder the races are read from the bins and written to the race scan folder first; without one the race scan files there are used as they are. Then the corner markers of every race are routed over the roads as currently built (Node links and the other settings below apply) and race_route_waypoints.tsv is written into the race scan folder.", wraplength=600).grid(row=2, column=1, columnspan=2, sticky="w", padx=8, pady=3)
+
+        output = group("Output", 1)
         entry_row(output, 0, "DecalRoad material:", self.material_var)
         entry_row(output, 1, "Texture length:", self.texture_length_var)
         entry_row(output, 2, "Render priority:", self.render_priority_var)
@@ -452,7 +483,7 @@ class TrafficNodeEditor(tk.Tk):
         check_row(output, 4, "Project road strips over existing objects (overObjects)", self.over_objects_var,
                   self._on_export_option_change)
 
-        roads = group("Roads", 1)
+        roads = group("Roads", 2)
         check_row(roads, 0, "Include eligible CARP decision connectors (junction turning paths)",
                   self.include_decision_connectors_var, self._on_decision_connector_change)
         check_row(roads, 1, "Combine lanes into one DecalRoad (two-way, uneven or one-sided; a median becomes a dead gap in the width)",
@@ -470,7 +501,7 @@ class TrafficNodeEditor(tk.Tk):
         entry_row(roads, 7, "Node width scale, all roads (1 = as source, e.g. 0.95):", self.node_width_scale_var,
                   self._on_junction_roads_change)
 
-        junctions = group("Junctions and extensions", 2)
+        junctions = group("Junctions and extensions", 3)
         check_row(junctions, 0, "Junctions: roads cross / end on the through road, runoffs extended, no connectors (needs Combine)",
                   self.junction_roads_var, self._on_junction_roads_change)
         entry_row(junctions, 1, "Connection radius, junctions and runoffs (m, 0 = unlimited):", self.connect_radius_var,
@@ -487,8 +518,12 @@ class TrafficNodeEditor(tk.Tk):
                   self.follow_guides_var, self._on_extension_change)
         entry_row(junctions, 7, "Overlap past the road they meet, junction stems and General roads (m, 0 = none):",
                   self.junction_overlap_var, self._on_extension_change)
+        check_row(junctions, 8, "Node links: every Decision segment becomes a straight link between its two nodes, thinned per junction, walls respected (use with Decision connectors off)",
+                  self.node_links_var, self._on_node_links_change)
+        entry_row(junctions, 9, "Node link route ratio (a link is left out when the kept links give a route to it within this factor, 1.5 keeps both sides of a T):",
+                  self.node_link_ratio_var, self._on_node_links_change)
 
-        proof = group("Collision proof", 3)
+        proof = group("Collision proof", 4)
         check_row(proof, 0, "Proof junction stems and General road extensions against the base collision walls (a piece through a wall becomes a Decision connector, else it is left out)",
                   self.proof_var, self._on_proof_change)
         ttk.Label(proof, text="Base collision walls file (base_walls.json):").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=3)
@@ -533,7 +568,7 @@ class TrafficNodeEditor(tk.Tk):
         if DEFAULT_OVERRIDES.exists():
             try:
                 data = json.loads(DEFAULT_OVERRIDES.read_text(encoding="utf-8"))
-                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "transition_higher", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
+                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "transition_higher", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild", "node_links", "node_link_ratio", "race_scan", "game_folder") if k in data})
                 self.type_rules = merged_type_rules(self.state_data.get("type_rules"))
                 self.vertical_offset_var.set(str(self.state_data.get("vertical_offset", 150.0)))
                 self.include_decision_connectors_var.set(bool(self.state_data.get("include_decision_connectors", True)))
@@ -553,6 +588,10 @@ class TrafficNodeEditor(tk.Tk):
                 self.extend_general_var.set(bool(self.state_data.get("extend_general", True)))
                 self.junction_overlap_var.set(str(self.state_data.get("junction_overlap", 2.0)))
                 self.follow_guides_var.set(bool(self.state_data.get("follow_guides", False)))
+                self.node_links_var.set(bool(self.state_data.get("node_links", False)))
+                self.node_link_ratio_var.set(str(self.state_data.get("node_link_ratio", 1.5)))
+                self.race_scan_var.set(str(self.state_data.get("race_scan", DEFAULT_RACE_SCAN)))
+                self.game_folder_var.set(str(self.state_data.get("game_folder", "")))
                 self._apply_proof_state()
                 self.override_path = DEFAULT_OVERRIDES
             except (OSError, ValueError, TypeError) as exc:
@@ -664,6 +703,13 @@ class TrafficNodeEditor(tk.Tk):
         self.export_roads, flipped = preserve_winding(self.export_roads)
         self.winding_report = {"roads_back_in_source_winding": flipped}
         self.export_roads = scale_road_widths(self.export_roads, self._width_scale())
+        self.node_link_report = {}
+        if self.node_links_var.get():
+            self.export_roads, straightened = straighten_general_extensions(self.export_roads, proof_walls, proof_settings)
+            self.export_roads, self.node_link_report = add_node_links(self.network, self.export_roads, proof_walls, proof_settings,
+                                                                      ratio=self._node_link_ratio())
+            self.node_link_report = {**self.node_link_report,
+                                     **{f"general_extensions_{k}": v for k, v in straightened.items()}}
         self._built_settings = self._settings_signature()
         self.merge_warnings = []  # ambiguous source-graph joins intentionally stay split
         self.corridor_by_key = {c["source_key"]: c for c in self.corridors}
@@ -1228,6 +1274,10 @@ class TrafficNodeEditor(tk.Tk):
         self.state_data["extend_general"] = self.extend_general_var.get()
         self.state_data["junction_overlap"] = self._junction_overlap()
         self.state_data["follow_guides"] = self.follow_guides_var.get()
+        self.state_data["node_links"] = self.node_links_var.get()
+        self.state_data["node_link_ratio"] = self._node_link_ratio()
+        self.state_data["race_scan"] = self.race_scan_var.get().strip()
+        self.state_data["game_folder"] = self.game_folder_var.get().strip()
         tolerance, spacing = self._thin_settings()
         self.state_data["node_tolerance"], self.state_data["max_node_spacing"] = tolerance, spacing
         try:
@@ -1244,7 +1294,7 @@ class TrafficNodeEditor(tk.Tk):
         if path:
             try:
                 data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "transition_higher", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild") if k in data})
+                self.state_data.update({k: data[k] for k in ("vertical_offset", "type_rules", "overrides", "patterns", "include_decision_connectors", "transition_higher", "over_objects", "combine_carriageways", "node_tolerance", "max_node_spacing", "merge_connectors", "road_detail", "junction_roads", "node_width_scale", "connect_radius", "shoulders_near_shortcuts", "shortcut_reach", "ignore_shoulders", "extend_general", "junction_overlap", "follow_guides", "proof_collision", "proof_walls", "proof_angle", "proof_ztol", "proof_min_height", "soften_blend", "run_on", "safe_zone", "auto_rebuild", "node_links", "node_link_ratio", "race_scan", "game_folder") if k in data})
                 self.type_rules = merged_type_rules(self.state_data.get("type_rules"))
                 self.vertical_offset_var.set(str(self.state_data.get("vertical_offset", 150.0)))
                 self.include_decision_connectors_var.set(bool(self.state_data.get("include_decision_connectors", True)))
@@ -1264,6 +1314,10 @@ class TrafficNodeEditor(tk.Tk):
                 self.extend_general_var.set(bool(self.state_data.get("extend_general", True)))
                 self.junction_overlap_var.set(str(self.state_data.get("junction_overlap", 2.0)))
                 self.follow_guides_var.set(bool(self.state_data.get("follow_guides", False)))
+                self.node_links_var.set(bool(self.state_data.get("node_links", False)))
+                self.node_link_ratio_var.set(str(self.state_data.get("node_link_ratio", 1.5)))
+                self.race_scan_var.set(str(self.state_data.get("race_scan", DEFAULT_RACE_SCAN)))
+                self.game_folder_var.set(str(self.state_data.get("game_folder", "")))
                 self._apply_proof_state()
                 self.override_path = pathlib.Path(path)
                 self._dirty = False
@@ -1320,6 +1374,14 @@ class TrafficNodeEditor(tk.Tk):
             return value if math.isfinite(value) and value >= 0 else 0.0
         except ValueError:
             return 0.0
+
+    def _node_link_ratio(self):
+        """Route ratio of the node link thinning (1 or more): a link is left out when the kept links give a route within it."""
+        try:
+            value = float(self.node_link_ratio_var.get())
+            return value if math.isfinite(value) and value >= 1.0 else 1.5
+        except ValueError:
+            return 1.5
 
     def _shortcut_reach(self):
         """Metres a connecting shoulder or sidewalk is extended past its contact with a shortcut."""
@@ -1383,6 +1445,63 @@ class TrafficNodeEditor(tk.Tk):
         self.safe_zone_var.set(str(d.get("safe_zone", 1.5)))
         self.auto_rebuild_var.set(bool(d.get("auto_rebuild", False)))
 
+    def _browse_race_scan(self):
+        path = filedialog.askdirectory(title="Race scan folder (races.tsv, race_objects.tsv)",
+                                       initialdir=self.race_scan_var.get().strip() or None)
+        if path:
+            self.race_scan_var.set(path)
+            self._on_race_scan_change()
+
+    def _browse_game_folder(self):
+        path = filedialog.askdirectory(title="Game folder (attributes.bin, fe_attrib.bin, gameplay.bin)",
+                                       initialdir=self.game_folder_var.get().strip() or None)
+        if path:
+            self.game_folder_var.set(path)
+            self._on_race_scan_change()
+
+    def _on_race_scan_change(self):
+        self.state_data["race_scan"] = self.race_scan_var.get().strip()
+        self.state_data["game_folder"] = self.game_folder_var.get().strip()
+        self._dirty = True
+
+    def write_race_route_order(self):
+        scan = pathlib.Path(self.race_scan_var.get().strip())
+        game = self.game_folder_var.get().strip()
+        if not self.preview:
+            messagebox.showinfo("Race routes", "Open a CARP file first."); return
+        log = []
+        if game:
+            try:
+                import race_scan
+                if not race_scan.has_game_files(game):
+                    messagebox.showerror("Race routes", "The game folder needs attributes.bin, fe_attrib.bin and gameplay.bin."); return
+                scan.mkdir(parents=True, exist_ok=True)
+                self.status_var.set("Reading the races from the game files...")
+                self.update_idletasks()
+                race_scan.scan(race_scan.Vault.from_game_files(game), scan, log.append)
+                log.append("races read from %s" % game)
+            except Exception as exc:
+                messagebox.showerror("Race routes", str(exc))
+                print(f"[traffic_node_editor] Race scan ERROR: {exc}")
+                return
+        missing = [n for n in ("races.tsv", "race_objects.tsv") if not (scan / n).is_file()]
+        if missing:
+            messagebox.showerror("Race routes", "Not found in the race scan folder: " + ", ".join(missing)); return
+        if self._preview_is_stale():
+            self.rebuild_preview()
+        try:
+            out = scan / race_route_order.ROUTE_FILE
+            written = race_route_order.write_route_order(race_route_order.roads_from_corridors(self.export_roads),
+                                                         scan, out, log=log.append)
+        except Exception as exc:
+            messagebox.showerror("Race routes", str(exc))
+            print(f"[traffic_node_editor] Race route order ERROR: {exc}")
+            return
+        head = f"Race route order: {written} races written to {out}\n"
+        self._set_report(head + "\n".join(log))
+        self.status_var.set(f"Race route order of {written} races written to {out}")
+        print(f"[traffic_node_editor] {head.strip()}")
+
     def _browse_walls(self):
         path = filedialog.askopenfilename(title="Base collision walls (base_walls.json)",
                                           filetypes=[("Base walls", "base_walls.json *.json"), ("All files", "*.*")])
@@ -1406,7 +1525,8 @@ class TrafficNodeEditor(tk.Tk):
         """Every setting that changes what a rebuild produces (the preview is stale when this differs from the one it was built with)."""
         return (*self._thin_settings(), self.merge_connectors_var.get(), self._width_scale(), self._connect_radius(),
                 self.shoulders_near_var.get(), self._shortcut_reach(), *self._extension_settings(),
-                self.include_decision_connectors_var.get(), self.transition_higher_var.get(), self.combine_carriageways_var.get(), self.junction_roads_var.get())
+                self.include_decision_connectors_var.get(), self.transition_higher_var.get(), self.combine_carriageways_var.get(), self.junction_roads_var.get(),
+                self.node_links_var.get(), self._node_link_ratio())
 
     def _preview_is_stale(self):
         if not self.preview:
@@ -1436,6 +1556,12 @@ class TrafficNodeEditor(tk.Tk):
         self.state_data["extend_general"] = self.extend_general_var.get()
         self.state_data["junction_overlap"] = self._junction_overlap()
         self.state_data["follow_guides"] = self.follow_guides_var.get()
+        self._dirty = True
+        self._export_settings_changed()
+
+    def _on_node_links_change(self):
+        self.state_data["node_links"] = self.node_links_var.get()
+        self.state_data["node_link_ratio"] = self._node_link_ratio()
         self._dirty = True
         self._export_settings_changed()
 
@@ -1515,6 +1641,9 @@ class TrafficNodeEditor(tk.Tk):
         lines.append(f"Sidewalks and shoulders ignored: {self.ignore_shoulders_var.get()} ({getattr(self, 'dropped_shoulders', 0):,} zone paths left out)")
         lines.append(f"General roads extended to the nearest traffic road: {self.extend_general_var.get()} (overlap {self._junction_overlap()} m, follow sidewalk/shoulder paths: {self.follow_guides_var.get()})")
         for k, v in getattr(self, "extension_report", {}).items():
+            lines.append(f"  {k}: {v}")
+        lines.append(f"Node links (Decision segments as links between nodes): {self.node_links_var.get()} (route ratio {self._node_link_ratio()})")
+        for k, v in getattr(self, "node_link_report", {}).items():
             lines.append(f"  {k}: {v}")
         lines.append(f"Collision proof: {self.proof_var.get()} ({getattr(self, 'proof_report', {}).get('walls', 'off')}); soften joins {self._proof_settings().blend} m, run on {self._proof_settings().run_on} m")
         for part in ("junction_stems", "general_extensions"):
@@ -1608,6 +1737,9 @@ class TrafficNodeEditor(tk.Tk):
                       "junction_overlap": self._junction_overlap(),
                       "follow_guides": self.follow_guides_var.get(),
                       "general_extensions": self.extension_report,
+                      "node_links": self.node_links_var.get(),
+                      "node_link_ratio": self._node_link_ratio(),
+                      "node_link_report": self.node_link_report,
                       "collision_proof": {"enabled": self.proof_var.get(), "walls_file": self.proof_walls_var.get().strip(),
                                           "report": self.proof_report, "pieces": self.proof_details},
                       "junction_roads": self.junction_roads_var.get() and self.combine_carriageways_var.get(),

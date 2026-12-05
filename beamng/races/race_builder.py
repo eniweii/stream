@@ -20,8 +20,12 @@ What a race becomes (route races only; drift, pursuit, challenge and drag are no
     circuit                  closed loop (lap line = the finish line), laps = NumLaps
     p2p, canyon, canyonsprint, tollboothrace, speedtraprace   start -> checkpoints -> finish
     mission type: aiRace when the race has opponents and is circuit/p2p/canyon/canyonsprint, else timeTrial
-Shortcuts, corners, drafts, time bonuses, flares and barriers are NOT in the path yet (they stay in the
-middle files for the next steps); the number of skipped shortcuts is reported.
+Corners: Carbon's corner markers are the designed route (numbered along it). The shortest road path between two
+checkpoints is not always that route (it can cut through a barrier), so when race_route_waypoints.tsv is there
+(--route, default <scan>/race_route_waypoints.tsv: the driving order of start, checkpoints, corners and finish of each
+race, from the route order script) the corners become extra, invisible path nodes between the checkpoints in that order.
+Shortcuts, drafts, time bonuses, flares and barriers are NOT in the path yet (they stay in the middle files for the
+next steps); the number of skipped shortcuts is reported.
 
 Conversions (settled; change the constants below if a test says otherwise):
     position  : (x, y, z + HEIGHT_OFFSET), identity axes, same as the particle and flare exporters
@@ -57,6 +61,8 @@ START_YAW_OFFSET_BY_TYPE = {"circuit": 90.0, "p2p": 90.0, "canyon": 90.0, "canyo
 START_YAW_OFFSET_DEFAULT = 0.0
 RADIUS_FACTOR = 0.5            # pathnode radius = Dimensions.Y * this
 MIN_RADIUS = 4.0
+CORNER_RADIUS = 12.0           # corner markers have no size: invisible route nodes of this radius
+ROUTE_FILE = "race_route_waypoints.tsv"
 SIDE_PADDING = [1, 3]          # copied from the West Coast USA pathnodes
 RACER_GAP = 9.0                # meters between racer start rows
 RACER_SIDE = 3.5               # lateral offset of the racer start slots
@@ -78,6 +84,36 @@ def num(v, default=None):
 def read_tsv(path):
     with open(path, newline="", encoding="utf-8") as fh:
         return list(csv.DictReader(fh, delimiter="\t"))
+
+
+def read_route_orders(path):
+    """race_route_waypoints.tsv (race, seq, role, name, ...) -> {race: [(role, name), ...]} in driving order."""
+    orders = {}
+    for r in sorted(read_tsv(path), key=lambda r: (r["race"], int(r["seq"]))):
+        orders.setdefault(r["race"], []).append((r["role"], r["name"]))
+    return orders
+
+
+def route_in_order(objs, order, closed):
+    """The driving order of a race as [(label, race_objects row)]: start (or the lap line), the checkpoints with the corners
+    between them as the route file gives it, finish. None when the file does not match the race (a checkpoint is missing)."""
+    by_name = {o["name"]: o for o in objs}
+    mid = [by_name[n] for role, n in order if role in ("checkpoint", "corner") and n in by_name and by_name[n]["role"] == role]
+    if sum(1 for o in mid if o["role"] == "checkpoint") != sum(1 for o in objs if o["role"] == "checkpoint"):
+        return None
+    start = next(o for o in objs if o["role"] == "start")
+    finish = next((o for o in objs if o["role"] == "finish"), None)
+    route = [("Lap line", finish or start)] if closed else [("Start", start)]
+    scored = 0
+    for o in mid:
+        if o["role"] == "checkpoint":
+            scored += 1
+            route.append(("Checkpoint %02d" % scored, o))
+        else:
+            route.append(("Corner %02d" % int(re.sub(r"\D", "", o["name"]) or 0), o))
+    if not closed and finish is not None:
+        route.append(("Finish", finish))
+    return route
 
 
 def groups_of(rows):
@@ -135,8 +171,9 @@ class Ids:
         return self.n
 
 
-def build_path(race, rtype, objs, laps, opponents):
-    """-> (race.race.json dict, carbon_source dict, skipped info). objs are race_objects rows in order."""
+def build_path(race, rtype, objs, laps, opponents, order=None):
+    """-> (race.race.json dict, carbon_source dict, skipped info). objs are race_objects rows in order; order is the driving
+    order of the race from the route file (corners between the checkpoints) or None."""
     start = next(o for o in objs if o["role"] == "start")
     finish = next((o for o in objs if o["role"] == "finish"), None)
     cps = [o for o in objs if o["role"] == "checkpoint"]
@@ -169,7 +206,11 @@ def build_path(race, rtype, objs, laps, opponents):
         default_start, rev, roll, rollrev = fwd["oldId"], rev["oldId"], rol["oldId"], rolr["oldId"]
 
     # --- route objects in driving order
-    if closed:
+    route = route_in_order(objs, order, closed) if order else None
+    corners_in_route = route is not None and any(o["role"] == "corner" for _, o in route)
+    if route is not None:
+        skipped["corner"] = 0
+    elif closed:
         lap_obj = finish or start
         route = [("Lap line", lap_obj)] + [("Checkpoint %02d" % (i + 1), c) for i, c in enumerate(cps)]
     else:
@@ -181,11 +222,12 @@ def build_path(race, rtype, objs, laps, opponents):
     for label, o in route:
         nid = ids.next()
         width = num(o["dim_y"], 0.0) or 0.0
-        radius = max(MIN_RADIUS, round(width * RADIUS_FACTOR, 6))
+        corner = o["role"] == "corner"
+        radius = CORNER_RADIUS if corner else max(MIN_RADIUS, round(width * RADIUS_FACTOR, 6))
         node = {"customFields": {"names": {}, "tags": {}, "types": {}, "values": {}},
                 "mode": "manual", "name": label, "navRadiusScale": 1, "normal": normal_of(o), "oldId": nid,
                 "pos": pos3(o), "radius": radius, "recovery": -1, "reverseRecovery": -1,
-                "sidePadding": list(SIDE_PADDING), "visible": True}
+                "sidePadding": list(SIDE_PADDING), "visible": not corner}
         nodes.append(node)
         source_nodes.append({"oldId": nid, "name": label, "carbon": o["collection"], "class": o["parent_class"],
                              "rotation_deg": num(o["rotation_deg"]), "dimensions": [num(o["dim_x"]), num(o["dim_y"]), num(o["dim_z"])],
@@ -219,7 +261,8 @@ def build_path(race, rtype, objs, laps, opponents):
             "segments": segments, "simplifyAiPath": False, "startNode": nodes[0]["oldId"], "startPositions": start_positions}
     source = {"race": race, "type": rtype, "closed": closed, "nodes": source_nodes,
               "start_grid": {"carbon": start["collection"], "rotation_deg": s_head},
-              "notes": "z includes HEIGHT_OFFSET %s; shortcuts/corners/drafts not in the path" % HEIGHT_OFFSET}
+              "notes": ("z includes HEIGHT_OFFSET %s; shortcuts/corners/drafts not in the path" % HEIGHT_OFFSET if not corners_in_route else
+                        "z includes HEIGHT_OFFSET %s; shortcuts/drafts not in the path; corners are invisible route nodes" % HEIGHT_OFFSET)}
     return path, source, skipped
 
 
@@ -279,6 +322,7 @@ def main():
     ap.add_argument("--out", help="output folder (default outputs/race_builder/)")
     ap.add_argument("--race", action="append", help="race collection, e.g. race_bin_muscle/2_1_3 (repeatable)")
     ap.add_argument("--event-id", action="append", help="event id, e.g. mu.1.3 (repeatable)")
+    ap.add_argument("--route", help="race_route_waypoints.tsv: driving order with the corners (default <scan>/race_route_waypoints.tsv)")
     args = ap.parse_args()
 
     scan = _pl.Path(args.scan) if args.scan else out_dir("race_scan")
@@ -292,9 +336,11 @@ def main():
     if (scan / "race_barriers.tsv").is_file():
         for b in read_tsv(scan / "race_barriers.tsv"):
             groups_by_race.setdefault(b["race"], []).append(b)
+    route_path = _pl.Path(args.route) if args.route else scan / ROUTE_FILE
+    orders = read_route_orders(route_path) if route_path.is_file() else {}
     want_race = set(args.race or [])
     want_event = set(args.event_id or [])
-    index, report = [], []
+    index, report, routed = [], [], 0
     for r in races:
         rn = r["race"]
         if want_race and rn not in want_race:
@@ -316,7 +362,11 @@ def main():
         laps = int(num(r.get("num_laps"), 1) or 1)
         mtype = "aiRace" if (opponents > 0 and rtype in AIRACE_TYPES) else "timeTrial"
         mid = mission_id(rn)
-        path, source, skipped = build_path(rn, rtype, objs, laps, opponents)
+        path, source, skipped = build_path(rn, rtype, objs, laps, opponents, orders.get(rn))
+        if rn in orders and not skipped["corner"] and any(o["role"] == "corner" for o in objs):
+            routed += 1
+        elif rn in orders:
+            report.append("route file does not match %s: built without corners" % rn)
         info = build_info(rn, rtype, mtype, mid, r, path, laps, opponents)
         d = out / "gameplay" / "missions" / LEVEL / mtype / mid
         d.mkdir(parents=True, exist_ok=True)
@@ -335,7 +385,7 @@ def main():
                     "shortcuts_not_built", "corners_not_built", "drafts_not_built", "groups_enable_disable"])
         w.writerows([r[:-1] + ["%d/%d" % r[-1]] for r in index])
     (out / "race_builder_report.txt").write_text("built %d missions\n%s\n" % (len(index), "\n".join(report)), encoding="utf-8")
-    print("built %d missions, %d skipped; written to %s" % (len(index), len(report), out))
+    print("built %d missions (%d with corners in the route), %d skipped or noted; written to %s" % (len(index), routed, len(report), out))
 
 
 if __name__ == "__main__":

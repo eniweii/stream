@@ -8,8 +8,10 @@ named like the race (race_bin_muscle/2_1_3 -> gameplay/2_1_3/gameplay.yml). Reco
 from their ParentName chain (gpcore templates), so every field is resolved up the chain.
 
 Usage:
+    python gameplay/race_scan.py <GLOBAL folder with attributes.bin, fe_attrib.bin, gameplay.bin>     (reads the bins directly)
     python gameplay/race_scan.py <vault folder>
     python gameplay/race_scan.py <vault folder> --out E:/somewhere
+    python gameplay/race_scan.py <vault folder> --roads <items.level.json>     (also writes race_route_waypoints.tsv)
 <vault folder> is the folder that contains exported/ (or exported/main, or its gameplay folder).
 Default output: outputs/race_scan/
 
@@ -22,6 +24,8 @@ Output:
                      a leading * ) as group name, BIN hash, flip
   barrier_groups.tsv every distinct barrier group name with its BIN hash, flip uses and races
   race_scan_report.txt  counts and every warning
+  race_route_waypoints.tsv  only with --roads: the driving order of start, checkpoints, corners and finish of every race that
+                     has corners, over the road export (gameplay/race_route_order.py); race_builder.py adds the corners to the route
 
 Settled readings (checked on the real vault):
   - Positions are X, Y, Z with Z up; Rotation is degrees measured from +X towards +Y (a gate's forward
@@ -62,19 +66,28 @@ def find_gameplay_dir(path):
 
 
 class Vault:
-    def __init__(self, gameplay_dir):
+    def __init__(self, gameplay_dir=None, records=None):
         self.records = []          # (folder, record)
         self.by_name = {}
         self.folders = set()
-        for yml in sorted(gameplay_dir.glob("*/gameplay.yml")):
-            folder = yml.parent.name
+        if records is None:
+            records = []
+            for yml in sorted(gameplay_dir.glob("*/gameplay.yml")):
+                for rec in load(str(yml)) or []:
+                    records.append((yml.parent.name, rec))
+        for folder, rec in records:
             self.folders.add(folder)
-            data = load(str(yml))
-            for rec in data or []:
-                self.records.append((folder, rec))
-                name = rec.get("Name")
-                if name is not None:
-                    self.by_name.setdefault(name, rec)
+            self.records.append((folder, rec))
+            name = rec.get("Name")
+            if name is not None:
+                self.by_name.setdefault(name, rec)
+
+    @classmethod
+    def from_game_files(cls, folder, profile="CARBON"):
+        """The same records straight from the game's attribute bins (common/nfs_vlt.py), no vault export needed."""
+        import nfs_vlt
+        db = nfs_vlt.load_game(folder, profile)
+        return cls(records=db.records("gameplay"))
 
     def resolve(self, rec, key):
         """(value, owner record name) for the first record up the parent chain that holds the key."""
@@ -91,6 +104,12 @@ class Vault:
         if not isinstance(ref, dict):
             return None
         return self.by_name.get(ref.get("CollectionKey"))
+
+
+def has_game_files(path):
+    import nfs_vlt
+    names = set(n.lower() for n in os.listdir(path)) if os.path.isdir(path) else set()
+    return all(n in names for n in nfs_vlt.PROFILES["CARBON"]["files"])
 
 
 def vec(d):
@@ -263,14 +282,21 @@ def scan(vault, out, log):
 
 def main():
     ap = argparse.ArgumentParser(description="Carbon race events from the vault gameplay yml to TSV middle files.")
-    ap.add_argument("vault", help="folder that contains exported/ (or exported/main or the gameplay folder)")
+    ap.add_argument("vault", help="the game's GLOBAL folder (attributes.bin, fe_attrib.bin, gameplay.bin), or the vault folder that contains exported/ (or exported/main or the gameplay folder)")
     ap.add_argument("--out", help="output folder (default outputs/race_scan/)")
+    ap.add_argument("--roads", help="road export (items.level.json of the traffic node editor): also write race_route_waypoints.tsv")
     args = ap.parse_args()
-    gp = find_gameplay_dir(args.vault)
-    vault = Vault(gp)
+    if has_game_files(args.vault):
+        vault = Vault.from_game_files(args.vault)
+    else:
+        vault = Vault(find_gameplay_dir(args.vault))
     out = _pl.Path(args.out) if args.out else out_dir("race_scan")
     scan(vault, out, print)
     print("written to %s" % out)
+    if args.roads:
+        import race_route_order
+        n = race_route_order.write_route_file(args.roads, out, out / race_route_order.ROUTE_FILE)
+        print("route order of %d races written to %s" % (n, out / race_route_order.ROUTE_FILE))
 
 
 if __name__ == "__main__":
