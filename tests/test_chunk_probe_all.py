@@ -1,4 +1,5 @@
 """Synthetic tests for nfs_chunk_walk.py and chunk_probe_all.py (no game files needed)."""
+import _paths  # noqa: F401
 import struct
 import sys
 import unittest

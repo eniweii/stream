@@ -12,7 +12,7 @@ be present, it just resolves more names when it is.
 """
 # stream bootstrap: make the shared library folders importable
 import pathlib as _pl, sys as _sys
-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
+_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
 
 import os
 

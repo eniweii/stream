@@ -1,4 +1,5 @@
 """Synthetic tests for the collision surface census and the VLT hash (no game files needed)."""
+import _paths  # noqa: F401
 import pathlib as _pl, sys as _sys
 _sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
 

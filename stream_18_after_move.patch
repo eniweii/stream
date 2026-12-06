@@ -1,0 +1,1216 @@
+diff --git a/README.md b/README.md
+index 9a85f71..12ca09d 100644
+--- a/README.md
++++ b/README.md
+@@ -6,10 +6,10 @@ some ai generated stuff to get data out of the stream and region file. it is str
+ 
+ Run each script from the repo root, for example:
+ 
+-    python common/chunk_registry.py STREAML5RA.BUN --kind stream
+-    python common/chunk_probe.py STREAML5RA.BUN 0x0003410D
+-    python common/chunk_probe_all.py STREAML5RA.BUN
+-    python flares/flare_scenery_scan.py --help
++    python stream/modules/probes/chunk_registry.py STREAML5RA.BUN --kind stream
++    python stream/modules/probes/chunk_probe.py STREAML5RA.BUN 0x0003410D
++    python stream/modules/probes/chunk_probe_all.py STREAML5RA.BUN
++    python stream/modules/flares/flare_scenery_scan.py --help
+ 
+ Most scanners accept `--help`. Each script has a docstring with the layout it reads.
+ `tools.md` has one line for every tool. `tool_gaps.md` lists what each tool does not read.
+diff --git a/README_traffic_node_editor.md b/README_traffic_node_editor.md
+index bbadb39..2dd4973 100644
+--- a/README_traffic_node_editor.md
++++ b/README_traffic_node_editor.md
+@@ -1,6 +1,6 @@
+ # Traffic Node Editor & Exporter
+ 
+-Standalone Tkinter tool for building and iterating a BeamNG AI road network from the already-parsed NFS CARP / `WRoadNetwork` data. It does **not** import or modify `viewers/nfs_region_viewer.py`.
++Standalone Tkinter tool for building and iterating a BeamNG AI road network from the already-parsed NFS CARP / `WRoadNetwork` data. It does **not** import or modify `stream/modules/viewers/nfs_region_viewer.py`.
+ 
+ ## Install into `eniweii/stream`
+ 
+diff --git a/beamng/races/race_builder.py b/beamng/races/race_builder.py
+index 02c96bc..c406248 100644
+--- a/beamng/races/race_builder.py
++++ b/beamng/races/race_builder.py
+@@ -38,7 +38,7 @@ Conversions (settled; change the constants below if a test says otherwise):
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import csv
+diff --git a/common/hash/dictionary.py b/common/hash/dictionary.py
+index de7ffe6..6b4d067 100644
+--- a/common/hash/dictionary.py
++++ b/common/hash/dictionary.py
+@@ -12,7 +12,7 @@ be present, it just resolves more names when it is.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import os
+ 
+diff --git a/common/mpk/__init__.py b/common/mpk/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/common/mpk/solids.py b/common/mpk/solids.py
+index 90b1de2..84b3212 100644
+--- a/common/mpk/solids.py
++++ b/common/mpk/solids.py
+@@ -25,7 +25,7 @@ NOT yet run against a real file.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import struct
+ 
+diff --git a/common/tracks/__init__.py b/common/tracks/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/common/tracks/carp.py b/common/tracks/carp.py
+index 636fb0e..b9cb753 100644
+--- a/common/tracks/carp.py
++++ b/common/tracks/carp.py
+@@ -47,7 +47,7 @@ range) the way ChunkBoundary was for VisibleSections.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import struct
+ 
+diff --git a/common/tracks/collision_pack.py b/common/tracks/collision_pack.py
+index d23e499..0e6384e 100644
+--- a/common/tracks/collision_pack.py
++++ b/common/tracks/collision_pack.py
+@@ -76,7 +76,7 @@ tests position and bounding box. No method is trusted before it prints a hit rat
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import csv
+diff --git a/common/tracks/collision_surfaces.py b/common/tracks/collision_surfaces.py
+index efbcae5..a8080b9 100644
+--- a/common/tracks/collision_surfaces.py
++++ b/common/tracks/collision_surfaces.py
+@@ -40,7 +40,7 @@ Default folder: outputs/nfs_collision_surfaces/. Checked on synthetic data
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import os
+diff --git a/common/tracks/region.py b/common/tracks/region.py
+index 4b28303..3f50583 100644
+--- a/common/tracks/region.py
++++ b/common/tracks/region.py
+@@ -13,7 +13,7 @@ the level, not the game.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ from nfs_region_common import (
+     VISIBLE_SECTIONS_ID, BOUNDARIES_ID, RELATIONS_ID, ELEVATION_ID, MANAGER_INFO_ID,
+diff --git a/common/tracks/region_carbon.py b/common/tracks/region_carbon.py
+index 08778e1..e8f9691 100644
+--- a/common/tracks/region_carbon.py
++++ b/common/tracks/region_carbon.py
+@@ -26,7 +26,7 @@ now hex-verified against a real Carbon file rather than assumed.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ from nfs_region_common import ChunkBoundary, parse_boundaries  # re-exported for convenience
+ from nfs_region_prostreet import ChunksRelated, parse_relations  # re-exported - identical struct, verified above
+diff --git a/common/tracks/region_prostreet.py b/common/tracks/region_prostreet.py
+index 663e68f..76bc521 100644
+--- a/common/tracks/region_prostreet.py
++++ b/common/tracks/region_prostreet.py
+@@ -29,7 +29,7 @@ references, not garbage.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import struct
+ 
+diff --git a/common/tracks/region_undercover.py b/common/tracks/region_undercover.py
+index a433a7d..9b9cca9 100644
+--- a/common/tracks/region_undercover.py
++++ b/common/tracks/region_undercover.py
+@@ -17,7 +17,7 @@ and re-derive from the real bytes.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import struct
+ 
+diff --git a/common/tracks/scenery.py b/common/tracks/scenery.py
+index 028118a..1c0baad 100644
+--- a/common/tracks/scenery.py
++++ b/common/tracks/scenery.py
+@@ -52,7 +52,7 @@ them either way without needing to know which.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import csv
+diff --git a/common/tracks/scenery_uc.py b/common/tracks/scenery_uc.py
+index 6c31bd4..37ce2b2 100644
+--- a/common/tracks/scenery_uc.py
++++ b/common/tracks/scenery_uc.py
+@@ -36,7 +36,7 @@ Usage:
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import math
+diff --git a/common/tracks/trackpath.py b/common/tracks/trackpath.py
+index 89cfc26..8ab40a9 100644
+--- a/common/tracks/trackpath.py
++++ b/common/tracks/trackpath.py
+@@ -23,7 +23,7 @@ The 2D points use the same plane as the VisibleSections boundary polygons.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import struct
+ 
+diff --git a/common/tracks/trough.py b/common/tracks/trough.py
+index bc1f130..c0b3ce4 100644
+--- a/common/tracks/trough.py
++++ b/common/tracks/trough.py
+@@ -32,7 +32,7 @@ the TrackPath zones and barriers). Look at the overlay on a real region file.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import csv
+diff --git a/common/tracks/world_grid.py b/common/tracks/world_grid.py
+index 38d04fe..0c7806f 100644
+--- a/common/tracks/world_grid.py
++++ b/common/tracks/world_grid.py
+@@ -38,7 +38,7 @@ Run it and read the check lines.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import csv
+diff --git a/common/vlt/reader.py b/common/vlt/reader.py
+index 65d8da6..703fe3a 100644
+--- a/common/vlt/reader.py
++++ b/common/vlt/reader.py
+@@ -18,7 +18,7 @@ Parents are linked after every file is loaded because a row can have its parent
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[2] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import os
+ import struct
+diff --git a/docs/STREAM_INVENTORY_ROADMAP.md b/docs/STREAM_INVENTORY_ROADMAP.md
+index 3ae7fc6..0b8f171 100644
+--- a/docs/STREAM_INVENTORY_ROADMAP.md
++++ b/docs/STREAM_INVENTORY_ROADMAP.md
+@@ -2,7 +2,7 @@
+ 
+ Plan agreed 2026-11-03, no code yet. Findings from the inventory runs go in a separate
+ findings document later. Goal: know every byte of the stream file for each game and how
+-to read it, so it can be moved to BeamNG. This file is the plan. `common/chunk_registry.tsv`
++to read it, so it can be moved to BeamNG. This file is the plan. `common/chunk/registry.tsv`
+ stays the per-chunk ledger.
+ 
+ ## Roles
+@@ -50,9 +50,9 @@ decides, and the tool/output loop used for Carbon is the method.
+   (hex-verified / source-only / unknown), `bytes_decoded`, `source`.
+ - Coverage per game: payload bytes with a verified layout versus total payload bytes, split
+   by stream and region file. 100% means every byte is either decoded or kept raw.
+-- `common/nfs_chunk_inventory.py` already lists every chunk ID with counts and sizes. It needs
++- `stream/modules/probes/chunk_inventory.py` already lists every chunk ID with counts and sizes. It needs
+   parent/depth and TSV output, and its Carbon-specific watch list should become data in the
+-  ledger. `common/chunk_registry.py` gets a `--game` option.
++  ledger. `stream/modules/probes/chunk_registry.py` gets a `--game` option.
+ 
+ ## 2. Phases
+ 
+@@ -133,7 +133,7 @@ in the stream file, ProStreet / Undercover:
+ 2. Decode the ProStreet and Undercover rtnode (probe with stride 0x88, compare with Carbon's
+    layout; the 20 extra bytes include a fourth solid key and new float fields).
+ 3. Probe the ProStreet frame-swap chunks the same way as Undercover's.
+-4. Label every unlabeled row in the per-game ledgers. Undercover ledger created: `common/registry/undercover.tsv` (53 IDs of STREAML8R_MW2.BUN, names from ChunkDef and AssetDumper readers, statuses only where a UC reader exists; the Carbon file moves to `carbon.tsv` later).
++4. Label every unlabeled row in the per-game ledgers. Undercover ledger created: `common/chunk/registry/undercover.tsv` (53 IDs of STREAML8R_MW2.BUN, names from ChunkDef and AssetDumper readers, statuses only where a UC reader exists; the Carbon file moves to `carbon.tsv` later).
+ 5. Material layers: dissect 0x134015, 0x134F01 and 0x134902 in Undercover for the layer
+    classifier, and build the per-game material dictionaries that settle the UV and effect patterns.
+ 
+diff --git a/docs/tool_gaps.md b/docs/tool_gaps.md
+index f5772f5..7cd99f2 100644
+--- a/docs/tool_gaps.md
++++ b/docs/tool_gaps.md
+@@ -79,7 +79,7 @@ bias level, flags, rendering order, mipmap bias. (The C# reader keeps these; see
+ 
+ - The 0x30 block of each 0x50-byte WorldFXTrigger record is decoded: matrix rows 0-2 (4 floats per row, the 4th is pad), position in row 3. `fx_trigger_scan.py` writes the rotation columns. No gap. The AssetDumper `scan-fx-triggers` command is removed.
+ - `fx_trigger_scan.py` is tested on synthetic files only. The name table is MW's (143 names), so Carbon effects not in it print as UNKNOWN_0x........ (extract_emitters.py resolves them from the yml).
+-- **extract_emitters.py** Does not read the stream file. It needs `fx_triggers.tsv` from `emitters/fx_trigger_scan.py` and Attribulator yml files.
++- **extract_emitters.py** Does not read the stream file. It needs `fx_triggers.tsv` from `stream/modules/emitters/fx_trigger_scan.py` and Attribulator yml files.
+   Hash-only texture names stay unresolved unless you give it the texture folder.
+ 
+ ## lights/
+@@ -121,8 +121,8 @@ bias level, flags, rendering order, mipmap bias. (The C# reader keeps these; see
+ 
+ | Removed | Replaced by |
+ |---|---|
+-| `world_anim/parse_2400_anims.py` | `world_anim/dump_worldanim_2400.py` (confirmed rt_node layout; the old field table merged fields wrongly) |
+-| `world_anim/rtnode_section_scanner.py` | `world_anim/dump_worldanim_allsections.py` (same confirmed layout, all sections) |
++| `world_anim/parse_2400_anims.py` | `stream/modules/world_anim/dump_worldanim_2400.py` (confirmed rt_node layout; the old field table merged fields wrongly) |
++| `world_anim/rtnode_section_scanner.py` | `stream/modules/world_anim/dump_worldanim_allsections.py` (same confirmed layout, all sections) |
+ | `region/track_path_zone_reader.py` | `region/nfs_trackpath.py` (same layout, used by the viewer) |
+-| `emitters/dump_fx_trigger_matrices.py` | Decoded: 0x30 block is a rotation matrix, exported by `emitters/fx_trigger_scan.py` (formerly the C# fx-triggers command) |
+-| `flares/flare_marker_scan.py` | `flares/flare_scenery_scan.py` (marker chunk 0x13401A confirmed). For the 44 size-92 chunks use `common/chunk_probe.py --size 92` |
++| `emitters/dump_fx_trigger_matrices.py` | Decoded: 0x30 block is a rotation matrix, exported by `stream/modules/emitters/fx_trigger_scan.py` (formerly the C# fx-triggers command) |
++| `flares/flare_marker_scan.py` | `stream/modules/flares/flare_scenery_scan.py` (marker chunk 0x13401A confirmed). For the 44 size-92 chunks use `stream/modules/probes/chunk_probe.py --size 92` |
+diff --git a/docs/tools.md b/docs/tools.md
+index 2dffae8..5b4d6ad 100644
+--- a/docs/tools.md
++++ b/docs/tools.md
+@@ -12,13 +12,13 @@ Path | Purpose
+ `common/nfs_region_common.py` | Chunk envelope (ID + length, container bit), recursive walk, boundary structs
+ `common/nfs_hashing.py` | Black Box `bin` string hash
+ `common/nfs_hash_dictionary.py` | Reverse hash lookup from `hashes_main.txt`
+-`common/nfs_hash_lookup_gui.py` | GUI: resolve a hex hash with both NFS hash algorithms
+-`common/nfs_chunk_inventory.py` | List every distinct chunk ID in a file (count, sizes, first offset)
++`stream/modules/probes/hash_lookup_gui.py` | GUI: resolve a hex hash with both NFS hash algorithms
++`stream/modules/probes/chunk_inventory.py` | List every distinct chunk ID in a file (count, sizes, first offset)
+ `common/nfs_outputs.py` | Helper: `out_dir(tool)` returns `outputs/<tool>/`
+-`common/chunk_registry.py` | Compare a file's chunk IDs with `chunk_registry.tsv` (unregistered, label mismatch, not found)
+-`common/registry/undercover.tsv` | Per-game chunk ledger for Undercover (STREAML8R_MW2.BUN, 53 IDs, same columns as `chunk_registry.tsv`); use with `chunk_registry.py --registry` or `chunk_probe_all.py --registry`
+-`common/chunk_probe.py` | Inspect one chunk ID: sizes, stride guess, per-column table, hex records
+-`common/chunk_probe_all.py` | Probe every chunk ID of a whole file in one run: nesting, examples, hex, records as words and floats, columns; writes report, index TSV (ledger seed) and columns TSV
++`stream/modules/probes/chunk_registry.py` | Compare a file's chunk IDs with `chunk_registry.tsv` (unregistered, label mismatch, not found)
++`common/chunk/registry/undercover.tsv` | Per-game chunk ledger for Undercover (STREAML8R_MW2.BUN, 53 IDs, same columns as `chunk_registry.tsv`); use with `chunk_registry.py --registry` or `chunk_probe_all.py --registry`
++`stream/modules/probes/chunk_probe.py` | Inspect one chunk ID: sizes, stride guess, per-column table, hex records
++`stream/modules/probes/chunk_probe_all.py` | Probe every chunk ID of a whole file in one run: nesting, examples, hex, records as words and floats, columns; writes report, index TSV (ledger seed) and columns TSV
+ `common/nfs_chunk_walk.py` | Shared by the probe tools: chunk walk with parent and depth, data-start rule (0x11 pad or unpadded), stride analysis
+ **scenery/** |
+ `scenery/nfs_stream_scenery.py` | Reader: scenery instances (stream file), override groups 0x34108/9 (region file). Command line writes `scenery_groups.tsv`, `scenery_overrides.tsv`, `scenery_infos.tsv` and `scenery_instances.tsv` (same columns as AssetDumper's files, so no AssetDumper run is needed; the region file adds Groups columns). With `--instances`, it joins the Groups columns to AssetDumper's file instead
+@@ -29,43 +29,43 @@ Path | Purpose
+ `scenery/blender_scenery_position_dump.py` | Run in Blender: dump object bounding-box centers
+ **solids_materials/** |
+ `solids_materials/nfs_solid_reader.py` | Reader: ObjectPack (0x80134000) solids, materials, geometry
+-`solids_materials/carbon_material_viewer.py` | GUI viewer for `carbon_material_dictionary.json`
++`stream/modules/viewers/carbon_material_viewer.py` | GUI viewer for `carbon_material_dictionary.json`
+ **flares/** |
+-`flares/flare_export.py` | One pass: pick the stream file and the dump folder, scan, then enrich. Writes `outputs/flares/flares.tsv` and `flares_full.tsv`
+-`flares/flare_scan.py` | Diagnostic (kept for the newer games): flare packs (flare::pack, flare::instance)
+-`flares/flare_scenery_scan.py` | World positions of all scenery flares, with override group columns (`--hashes` names the groups)
+-`flares/flare_report.py` | Join flare TSV with vault `light_flares_cg.yml`. `--enriched` adds the `L0_*` / `L1_*` color columns
+-`flares/find_flare_hashes.py` | Diagnostic (kept for the newer games): find flare type table in the Carbon exe
++`stream/modules/flares/flare_export.py` | One pass: pick the stream file and the dump folder, scan, then enrich. Writes `outputs/flares/flares.tsv` and `flares_full.tsv`
++`stream/modules/flares/flare_scan.py` | Diagnostic (kept for the newer games): flare packs (flare::pack, flare::instance)
++`stream/modules/flares/flare_scenery_scan.py` | World positions of all scenery flares, with override group columns (`--hashes` names the groups)
++`stream/modules/flares/flare_report.py` | Join flare TSV with vault `light_flares_cg.yml`. `--enriched` adds the `L0_*` / `L1_*` color columns
++`stream/modules/flares/find_flare_hashes.py` | Diagnostic (kept for the newer games): find flare type table in the Carbon exe
+ **texture_anim/** |
+-`texture_anim/texture_anim_scan.py` | Scan TextureAnimPack chunks (frame-swap)
+-`texture_anim/uv_scroll_dump.py` | Dump UV scroll values per texture
++`stream/modules/texture_anim/texture_anim_scan.py` | Scan TextureAnimPack chunks (frame-swap)
++`stream/modules/texture_anim/uv_scroll_dump.py` | Dump UV scroll values per texture
+ **world_anim/** (diagnostics, to be replaced by a counting tool for the newer games) |
+-`world_anim/world_anim_scan.py` | Brute-force scan of the world_anim chunk family
+-`world_anim/parse_2600_anims.py` | Section 2600 rtnode and frames parser
+-`world_anim/dump_worldanim_2400.py` | Section 2400 diagnostic dump (confirmed struct)
+-`world_anim/dump_worldanim_allsections.py` | Whole-stream rtnode diagnostic by library/parent flags
+-`world_anim/nfs_anim_name_match.py` | Match instance names to rtnode data
++`stream/modules/world_anim/world_anim_scan.py` | Brute-force scan of the world_anim chunk family
++`stream/modules/world_anim/parse_2600_anims.py` | Section 2600 rtnode and frames parser
++`stream/modules/world_anim/dump_worldanim_2400.py` | Section 2400 diagnostic dump (confirmed struct)
++`stream/modules/world_anim/dump_worldanim_allsections.py` | Whole-stream rtnode diagnostic by library/parent flags
++`stream/modules/world_anim/nfs_anim_name_match.py` | Match instance names to rtnode data
+ **emitters/** |
+-`emitters/fx_trigger_scan.py` | Self-contained: emitter trigger positions and rotations from the stream file (0x3BC00) to `fx_triggers.tsv`
+-`emitters/extract_emitters.py` | Step 1: resolve emitters from Attribulator yml and `fx_triggers.tsv`
++`stream/modules/emitters/fx_trigger_scan.py` | Self-contained: emitter trigger positions and rotations from the stream file (0x3BC00) to `fx_triggers.tsv`
++`stream/modules/emitters/extract_emitters.py` | Step 1: resolve emitters from Attribulator yml and `fx_triggers.tsv`
+ **lights/** |
+-`lights/light_pack_scan.py` | Self-contained: every light pack light (0x80135000) from the stream file to `lights.tsv`, with all fields incl. direction, type, state
++`stream/modules/lights/light_pack_scan.py` | Self-contained: every light pack light (0x80135000) from the stream file to `lights.tsv`, with all fields incl. direction, type, state
+ **region/** (region file) |
+ `region/nfs_region_parser.py` | Top-level region loader, per-game dispatch
+ `region/nfs_region_carbon.py`, `_mw`, `_prostreet`, `_undercover` | Per-game ChunksRelated structs
+ `region/nfs_carp_parser.py` | CARP world grid and road network
+-`region/road_lanes.py` | Plain helper for the viewer's lane view: lane strips per segment (zone sides, mirrored ends, zone pairing), the sampled centre curve of Curved segments, lane direction, one colour per lane type, and the profile census and segment text. No GUI, no engine transform
+-`region/export_road_network.py` | Write `road_network.json` (nodes, segments, roads, lane profiles as parsed, no transform). The viewer button calls it
++`stream/modules/viewers/road_lanes.py` | Plain helper for the viewer's lane view: lane strips per segment (zone sides, mirrored ends, zone pairing), the sampled centre curve of Curved segments, lane direction, one colour per lane type, and the profile census and segment text. No GUI, no engine transform
++`stream/modules/roads/export_road_network.py` | Write `road_network.json` (nodes, segments, roads, lane profiles as parsed, no transform). The viewer button calls it
+ `region/nfs_trackpath.py` | TrackPath zones and barriers
+ `region/nfs_trough_boundary.py` | TroughBoundary.bin (separate file): named drivable polygons and holes. Writes `troughs.tsv` and `trough_points.tsv`. Run on the real Carbon file
+ `region/nfs_collision_pack.py` | Collision packs of the stream file (chunk 0x3B801): instances (`ci`), articles (`ca`, strips and edges) and objects (`co`). Writes `collision_instances.tsv`, `collision_articles.tsv`, `collision_objects.tsv` and `collision_tags.tsv` (the tag census), and an OBJ of one section with `--obj`. `--match` (with `--region-bun L5RA.BUN` for the group numbers) prints the hit rate of each matching method (instances: article box against scenery box, then position; objects: index, position, inside); `nfs_stream_scenery.py --collision` uses the matches for `HasCollision`. Layouts from UCGT and the MW decomp, checked on synthetic data only: run it on the real file first
+ `region/nfs_world_grid.py` | World grid of the region file (CARP `CDat`: `CGrd` header, `CGcn` nodes). Writes `world_grid_nodes.tsv` and `world_grid_instances.tsv`. With `--stream` it checks which collision instances the grid lists and whether their true position lies in the listing cells. Layout from the MW decomp (WGrid, WGridNode); checked on synthetic data only: run it on the real file first
+-`region/export_zones.py` | Write `zones.json` (every TrackPathZone, raw region plane). The viewer button calls it
++`stream/modules/zones/export_zones.py` | Write `zones.json` (every TrackPathZone, raw region plane). The viewer button calls it
+ `region/nfs_collision_surfaces.py` | Collision surface census: surface hashes used by the collision packs, resolved names, triangle and edge counts. Writes `surface_mapping.tsv`
+-`region/export_sections.py` | Write `sections.json` (drivable boundaries + related IDs) from a region and a stream file. The viewer button uses it
++`stream/modules/sections/export_sections.py` | Write `sections.json` (drivable boundaries + related IDs) from a region and a stream file. The viewer button uses it
+ **viewers/** |
+-`viewers/nfs_region_viewer.py` | Tkinter viewer. File menu (open region, stream, trough; Game), Settings menu (road network rotation, default 270; Lane legend window), Viewer and Export tabs. Layers: Nodes, Lanes (lane strips along the real curve of each road segment, arrows on traffic lanes, click shows the lanes at both ends, Profiles... census), Sections, Zones, Troughs, Collision: show/hide each, one active mode with its own options row and click selection, and a layer draw order (Raise/Lower). Section info is split into collapsible categories. Export tab: sections.json, zones.json, road_network.json. Tested under Xvfb with the real TroughBoundary.bin; not yet run on a real region file
+-`viewers/carbon_plat_viewer.py` | Tkinter viewer over every Carbon platform material entry (0x134B02) of the stream file; companion to `solids_materials/carbon_material_viewer.py`
++`stream/modules/viewers/nfs_region_viewer.py` | Tkinter viewer. File menu (open region, stream, trough; Game), Settings menu (road network rotation, default 270; Lane legend window), Viewer and Export tabs. Layers: Nodes, Lanes (lane strips along the real curve of each road segment, arrows on traffic lanes, click shows the lanes at both ends, Profiles... census), Sections, Zones, Troughs, Collision: show/hide each, one active mode with its own options row and click selection, and a layer draw order (Raise/Lower). Section info is split into collapsible categories. Export tab: sections.json, zones.json, road_network.json. Tested under Xvfb with the real TroughBoundary.bin; not yet run on a real region file
++`stream/modules/viewers/carbon_plat_viewer.py` | Tkinter viewer over every Carbon platform material entry (0x134B02) of the stream file; companion to `stream/modules/viewers/carbon_material_viewer.py`
+ `viewers/traffic_node_editor.py` | Standalone traffic node editor and exporter (moves to `beamng_stream`; see README_traffic_node_editor.md)
+ **beamng/** (reads middleman files, writes BeamNG formats; moves to `beamng_stream`) |
+ `beamng/particles/build_beamng_particles.py` | Step 3: `emitters_resolved.json` to BeamNG particle JSON
+@@ -95,9 +95,9 @@ Path | Purpose
+ 
+ These write BeamNG formats or use the BeamNG transform, so they leave `stream` once `beamng_stream` has them:
+ `beamng/` (all three scripts), `viewers/traffic_node_editor.py` with `README_traffic_node_editor.md`, `region/traffic_corridors.py`, `region/traffic_topology.py`, `region/nfs_collision_dae_export.py`, and the tests for them (`test_traffic_*`, `test_flare_lights_beamng`, `test_collision_dae_export`).
+-The editor will read `road_network.json` (`region/export_road_network.py`, the viewer's Export tab). Its tests (`test_road_network_export`) stay in `stream`.
++The editor will read `road_network.json` (`stream/modules/roads/export_road_network.py`, the viewer's Export tab). Its tests (`test_road_network_export`) stay in `stream`.
+ 
+ ## Flare pipeline (stream file to BeamNG lights)
+ 
+-    python flares/flare_export.py        (pickers: STREAML5RA.BUN, then the dump folder with light_flares_cg.yml; hashes from common/hashes_main.txt)
++    python stream/modules/flares/flare_export.py        (pickers: STREAML5RA.BUN, then the dump folder with light_flares_cg.yml; hashes from common/hash/hashes_main.txt)
+     python beamng/flares/flare_lights_beamng.py        (file picker opens in outputs/flares: choose flares_full.tsv; writes items.level.json next to it)
+diff --git a/gameplay/race_route_order.py b/gameplay/race_route_order.py
+index a7992e6..f32fb7c 100644
+--- a/gameplay/race_route_order.py
++++ b/gameplay/race_route_order.py
+@@ -24,7 +24,7 @@ cut off from each other is reported and written without an order.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import csv
+diff --git a/gameplay/race_scan.py b/gameplay/race_scan.py
+new file mode 100644
+index 0000000..16d99d6
+--- /dev/null
++++ b/gameplay/race_scan.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to stream/modules/races/race_scan.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("stream.modules.races.race_scan", run_name="__main__")
++else:
++    import stream.modules.races.race_scan as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_carp_parser.py b/region/nfs_carp_parser.py
+new file mode 100644
+index 0000000..4660a4f
+--- /dev/null
++++ b/region/nfs_carp_parser.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/carp.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.carp", run_name="__main__")
++else:
++    import common.tracks.carp as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_collision_dae_export.py b/region/nfs_collision_dae_export.py
+index 66cf1fa..01b1a0b 100644
+--- a/region/nfs_collision_dae_export.py
++++ b/region/nfs_collision_dae_export.py
+@@ -66,7 +66,7 @@ Layout of the pack data: see the docstring of nfs_collision_pack.py. Checked on
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import colorsys
+diff --git a/region/nfs_collision_pack.py b/region/nfs_collision_pack.py
+new file mode 100644
+index 0000000..65b1274
+--- /dev/null
++++ b/region/nfs_collision_pack.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/collision_pack.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.collision_pack", run_name="__main__")
++else:
++    import common.tracks.collision_pack as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_collision_surfaces.py b/region/nfs_collision_surfaces.py
+new file mode 100644
+index 0000000..a09fc9c
+--- /dev/null
++++ b/region/nfs_collision_surfaces.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/collision_surfaces.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.collision_surfaces", run_name="__main__")
++else:
++    import common.tracks.collision_surfaces as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_region_carbon.py b/region/nfs_region_carbon.py
+new file mode 100644
+index 0000000..e800dd4
+--- /dev/null
++++ b/region/nfs_region_carbon.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/region_carbon.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.region_carbon", run_name="__main__")
++else:
++    import common.tracks.region_carbon as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_region_mw.py b/region/nfs_region_mw.py
+new file mode 100644
+index 0000000..7f68f6b
+--- /dev/null
++++ b/region/nfs_region_mw.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/region_mw.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.region_mw", run_name="__main__")
++else:
++    import common.tracks.region_mw as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_region_parser.py b/region/nfs_region_parser.py
+new file mode 100644
+index 0000000..4cf2c80
+--- /dev/null
++++ b/region/nfs_region_parser.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/region.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.region", run_name="__main__")
++else:
++    import common.tracks.region as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_region_prostreet.py b/region/nfs_region_prostreet.py
+new file mode 100644
+index 0000000..2d65d37
+--- /dev/null
++++ b/region/nfs_region_prostreet.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/region_prostreet.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.region_prostreet", run_name="__main__")
++else:
++    import common.tracks.region_prostreet as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_region_undercover.py b/region/nfs_region_undercover.py
+new file mode 100644
+index 0000000..c9092ae
+--- /dev/null
++++ b/region/nfs_region_undercover.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/region_undercover.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.region_undercover", run_name="__main__")
++else:
++    import common.tracks.region_undercover as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_trackpath.py b/region/nfs_trackpath.py
+new file mode 100644
+index 0000000..aec8e3c
+--- /dev/null
++++ b/region/nfs_trackpath.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/trackpath.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.trackpath", run_name="__main__")
++else:
++    import common.tracks.trackpath as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_trough_boundary.py b/region/nfs_trough_boundary.py
+new file mode 100644
+index 0000000..121f3c2
+--- /dev/null
++++ b/region/nfs_trough_boundary.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/trough.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.trough", run_name="__main__")
++else:
++    import common.tracks.trough as _m
++    _sys.modules[__name__] = _m
+diff --git a/region/nfs_world_grid.py b/region/nfs_world_grid.py
+new file mode 100644
+index 0000000..f03bc6a
+--- /dev/null
++++ b/region/nfs_world_grid.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/world_grid.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.world_grid", run_name="__main__")
++else:
++    import common.tracks.world_grid as _m
++    _sys.modules[__name__] = _m
+diff --git a/scenery/nfs_stream_scenery.py b/scenery/nfs_stream_scenery.py
+new file mode 100644
+index 0000000..cfad4c3
+--- /dev/null
++++ b/scenery/nfs_stream_scenery.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/scenery.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.scenery", run_name="__main__")
++else:
++    import common.tracks.scenery as _m
++    _sys.modules[__name__] = _m
+diff --git a/scenery/uc_stream_scenery.py b/scenery/uc_stream_scenery.py
+new file mode 100644
+index 0000000..7d3c8c5
+--- /dev/null
++++ b/scenery/uc_stream_scenery.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/tracks/scenery_uc.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.tracks.scenery_uc", run_name="__main__")
++else:
++    import common.tracks.scenery_uc as _m
++    _sys.modules[__name__] = _m
+diff --git a/solids_materials/nfs_solid_reader.py b/solids_materials/nfs_solid_reader.py
+new file mode 100644
+index 0000000..15442f7
+--- /dev/null
++++ b/solids_materials/nfs_solid_reader.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/mpk/solids.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.mpk.solids", run_name="__main__")
++else:
++    import common.mpk.solids as _m
++    _sys.modules[__name__] = _m
+diff --git a/solids_materials/uc_material_tables.py b/solids_materials/uc_material_tables.py
+new file mode 100644
+index 0000000..9537dde
+--- /dev/null
++++ b/solids_materials/uc_material_tables.py
+@@ -0,0 +1,14 @@
++"""Shim: this module moved to common/mpk/uc_material_tables.py. The old name keeps working (same module object)."""
++import pathlib as _pl
++import sys as _sys
++
++_root = str(_pl.Path(__file__).resolve().parents[1])
++if _root not in _sys.path:
++    _sys.path.insert(0, _root)
++
++if __name__ == "__main__":
++    import runpy
++    runpy.run_module("common.mpk.uc_material_tables", run_name="__main__")
++else:
++    import common.mpk.uc_material_tables as _m
++    _sys.modules[__name__] = _m
+diff --git a/stream/modules/emitters/fx_trigger_scan.py b/stream/modules/emitters/fx_trigger_scan.py
+index 5f1bafb..c1b5748 100644
+--- a/stream/modules/emitters/fx_trigger_scan.py
++++ b/stream/modules/emitters/fx_trigger_scan.py
+@@ -35,7 +35,7 @@ offset, so a very large stream file is not loaded into memory.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import math
+diff --git a/stream/modules/flares/flare_export.py b/stream/modules/flares/flare_export.py
+index 6e5958a..ac93365 100644
+--- a/stream/modules/flares/flare_export.py
++++ b/stream/modules/flares/flare_export.py
+@@ -6,13 +6,13 @@ flare_export.py - One pass over the Carbon scenery flares: discover and extract,
+   2. flare_report.run       : flares.tsv + light_flares_cg.yml -> outputs/flares/flares_full.tsv
+ 
+ Run without arguments to get two file pickers: the stream file (STREAML5RA.BUN) and the dumped
+-folder holding the vault yml (light_flares_cg.yml is searched for in it). common/hashes_main.txt
++folder holding the vault yml (light_flares_cg.yml is searched for in it). common/hash/hashes_main.txt
+ names the override groups (bin hashes) and the hashed vault collections (VLT hashes).
+ Next step: beamng/flares/flare_lights_beamng.py on flares_full.tsv.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'flares']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ from pathlib import Path
+@@ -23,7 +23,7 @@ from nfs_outputs import out_dir
+ 
+ TOOL = "flares"
+ YML_GLOB = "*light_flares_cg*.y*ml"
+-DEFAULT_HASHES = Path(__file__).resolve().parents[1] / "common" / "hashes_main.txt"
++DEFAULT_HASHES = Path(__file__).resolve().parents[3] / "common" / "hash" / "hashes_main.txt"
+ 
+ 
+ def _tk():
+@@ -74,7 +74,7 @@ def main():
+     ap.add_argument("stream", nargs="?", help="STREAML5RA.BUN (file picker if omitted)")
+     ap.add_argument("dump", nargs="?", help="Dumped folder with light_flares_cg.yml (folder picker if omitted)")
+     ap.add_argument("--yml", help="Use this vault yml instead of searching the dump folder")
+-    ap.add_argument("--hashes", default=str(DEFAULT_HASHES), help="Hash list (default common/hashes_main.txt)")
++    ap.add_argument("--hashes", default=str(DEFAULT_HASHES), help="Hash list (default common/hash/hashes_main.txt)")
+     ap.add_argument("--lod", type=int, default=2, help="solid_keys index (2 = LOD c, as the game does)")
+     ap.add_argument("--sections", nargs="+", type=int, help="Only these section numbers")
+     ap.add_argument("--include-2600", action="store_true", help="Keep section 2600 (moving objects)")
+diff --git a/stream/modules/lights/light_pack_scan.py b/stream/modules/lights/light_pack_scan.py
+index 5148e64..07f5ac2 100644
+--- a/stream/modules/lights/light_pack_scan.py
++++ b/stream/modules/lights/light_pack_scan.py
+@@ -38,7 +38,7 @@ The file is memory-mapped, so a very large stream file is not loaded into memory
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import mmap
+diff --git a/stream/modules/materials/uc_material_dump.py b/stream/modules/materials/uc_material_dump.py
+index 4fbb220..0c45beb 100644
+--- a/stream/modules/materials/uc_material_dump.py
++++ b/stream/modules/materials/uc_material_dump.py
+@@ -34,7 +34,7 @@ Usage:
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import mmap
+diff --git a/stream/modules/probes/chunk_inventory.py b/stream/modules/probes/chunk_inventory.py
+index 837cfbe..0108019 100644
+--- a/stream/modules/probes/chunk_inventory.py
++++ b/stream/modules/probes/chunk_inventory.py
+@@ -12,7 +12,7 @@ Usage: python nfs_chunk_inventory.py path/to/file.BUN [path/to/another.BUN ...]
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import sys
+ from collections import defaultdict
+diff --git a/stream/modules/probes/chunk_probe.py b/stream/modules/probes/chunk_probe.py
+index b7c99d6..1d51602 100644
+--- a/stream/modules/probes/chunk_probe.py
++++ b/stream/modules/probes/chunk_probe.py
+@@ -26,7 +26,7 @@ Output: outputs/chunk_probe/<id>_<file stem>.txt and ..._columns.tsv
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import math
+diff --git a/stream/modules/probes/chunk_probe_all.py b/stream/modules/probes/chunk_probe_all.py
+index 9a7c33e..2f70ba7 100644
+--- a/stream/modules/probes/chunk_probe_all.py
++++ b/stream/modules/probes/chunk_probe_all.py
+@@ -30,7 +30,7 @@ Options:
+     --column-chunks N   chunks sampled for the column table (default 300)
+     --column-records N  record cap for the column table of one ID (default 4000)
+     --split             also write one report file per ID
+-    --registry PATH     ledger to read labels from (default common/chunk_registry.tsv)
++    --registry PATH     ledger to read labels from (default common/chunk/registry.tsv)
+     --no-registry       do not read the ledger
+ 
+ How the data start is found: a leaf payload is padded with 0x11 bytes up to a 16-byte file
+@@ -40,7 +40,7 @@ the pad kind per ID (pad11 / aligned / unpadded).
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import mmap
+diff --git a/stream/modules/probes/chunk_registry.py b/stream/modules/probes/chunk_registry.py
+index 84944db..9c0186a 100644
+--- a/stream/modules/probes/chunk_registry.py
++++ b/stream/modules/probes/chunk_registry.py
+@@ -17,7 +17,7 @@ Output: outputs/chunk_registry/<file stem>_coverage.tsv (also a printed summary)
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import mmap
+@@ -28,7 +28,7 @@ from nfs_outputs import out_path
+ from nfs_region_common import walk_chunks
+ 
+ TOOL_NAME = "chunk_registry"
+-DEFAULT_REGISTRY = pathlib.Path(__file__).resolve().parent / "chunk_registry.tsv"
++DEFAULT_REGISTRY = pathlib.Path(__file__).resolve().parents[3] / "common" / "chunk" / "registry.tsv"
+ 
+ 
+ def load_registry(path):
+diff --git a/stream/modules/races/race_scan.py b/stream/modules/races/race_scan.py
+index 65afd96..1460a8d 100644
+--- a/stream/modules/races/race_scan.py
++++ b/stream/modules/races/race_scan.py
+@@ -38,7 +38,7 @@ Not read here: NIS, stategraph handlers, opponents, drift section triggers.
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import csv
+diff --git a/stream/modules/roads/dump_lane_profiles.py b/stream/modules/roads/dump_lane_profiles.py
+index cde2caa..08abba1 100644
+--- a/stream/modules/roads/dump_lane_profiles.py
++++ b/stream/modules/roads/dump_lane_profiles.py
+@@ -11,7 +11,9 @@ import argparse
+ import os
+ import sys
+ 
+-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++# stream bootstrap: make the shared library folders importable
++import pathlib as _pl, sys as _sys
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ from nfs_carp_parser import find_carp_offset, load_road_network_from_carp  # noqa: E402
+ from traffic_corridors import get_oriented_zone  # noqa: E402
+ 
+diff --git a/stream/modules/roads/export_road_network.py b/stream/modules/roads/export_road_network.py
+index 8295532..dd0d35e 100644
+--- a/stream/modules/roads/export_road_network.py
++++ b/stream/modules/roads/export_road_network.py
+@@ -27,7 +27,7 @@ Output (default): outputs/export_road_network/road_network.json
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import json
+diff --git a/stream/modules/sections/export_sections.py b/stream/modules/sections/export_sections.py
+index f958cc1..099e2bc 100644
+--- a/stream/modules/sections/export_sections.py
++++ b/stream/modules/sections/export_sections.py
+@@ -30,7 +30,7 @@ Output (default): outputs/export_sections/sections.json
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import json
+diff --git a/stream/modules/viewers/carbon_plat_viewer.py b/stream/modules/viewers/carbon_plat_viewer.py
+index 40c6ba4..8a5ea51 100644
+--- a/stream/modules/viewers/carbon_plat_viewer.py
++++ b/stream/modules/viewers/carbon_plat_viewer.py
+@@ -49,7 +49,7 @@ Usage: python carbon_plat_viewer.py [STREAML5RA.BUN] [--dict carbon_material_dic
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import csv
+ import json
+diff --git a/stream/modules/viewers/nfs_region_viewer.py b/stream/modules/viewers/nfs_region_viewer.py
+index 11d1c1e..d785472 100644
+--- a/stream/modules/viewers/nfs_region_viewer.py
++++ b/stream/modules/viewers/nfs_region_viewer.py
+@@ -37,7 +37,7 @@ Usage: python3 nfs_region_viewer.py [path/to/file.BUN] [game]
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import sys
+ import json
+diff --git a/stream/modules/viewers/road_lanes.py b/stream/modules/viewers/road_lanes.py
+index 1343309..b332fdb 100644
+--- a/stream/modules/viewers/road_lanes.py
++++ b/stream/modules/viewers/road_lanes.py
+@@ -12,6 +12,10 @@ Rules used (same as the ones settled for the road network, see tool_gaps.md / th
+     direction group, nth traffic lane from the middle outward, extra traffic lanes clamp onto
+     the last lane of the other end (lanes merge).
+ """
++# stream bootstrap: make the shared library folders importable
++import pathlib as _pl, sys as _sys
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
++
+ from nfs_carp_parser import segment_flag_names, SEGMENT_FLAG_NAMES
+ 
+ FLAG_START_INVERTED = 1 << 10
+diff --git a/stream/modules/world_anim/uc_world_anim_dump.py b/stream/modules/world_anim/uc_world_anim_dump.py
+index 41125a9..315c258 100644
+--- a/stream/modules/world_anim/uc_world_anim_dump.py
++++ b/stream/modules/world_anim/uc_world_anim_dump.py
+@@ -44,7 +44,7 @@ Usage:
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import math
+diff --git a/stream/modules/zones/export_zones.py b/stream/modules/zones/export_zones.py
+index 55fce9f..e1167df 100644
+--- a/stream/modules/zones/export_zones.py
++++ b/stream/modules/zones/export_zones.py
+@@ -23,7 +23,7 @@ Output (default): outputs/export_zones/zones.json
+ """
+ # stream bootstrap: make the shared library folders importable
+ import pathlib as _pl, sys as _sys
+-_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
++_sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[3] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']]
+ 
+ import argparse
+ import json
+diff --git a/tests/_paths.py b/tests/_paths.py
+new file mode 100644
+index 0000000..2b314d7
+--- /dev/null
++++ b/tests/_paths.py
+@@ -0,0 +1,11 @@
++"""Puts the repo root and every folder with flat-named modules on sys.path (tests run as scripts or by discovery)."""
++import pathlib
++import sys
++
++ROOT = pathlib.Path(__file__).resolve().parents[1]
++_DIRS = ['common', 'region', 'scenery', 'solids_materials', 'gameplay', 'stream/modules/emitters', 'stream/modules/flares', 'stream/modules/lights', 'stream/modules/materials', 'stream/modules/probes', 'stream/modules/races', 'stream/modules/roads', 'stream/modules/sections', 'stream/modules/texture_anim', 'stream/modules/viewers', 'stream/modules/world_anim', 'stream/modules/zones']
++_DIRS += ["viewers", "beamng", "beamng/flares", "beamng/lights", "beamng/particles", "beamng/races"]
++for _d in reversed([""] + _DIRS):
++    _p = str(ROOT / _d) if _d else str(ROOT)
++    if _p not in sys.path:
++        sys.path.insert(0, _p)
+diff --git a/tests/test_chunk_probe_all.py b/tests/test_chunk_probe_all.py
+index 182f799..07bd983 100644
+--- a/tests/test_chunk_probe_all.py
++++ b/tests/test_chunk_probe_all.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for nfs_chunk_walk.py and chunk_probe_all.py (no game files needed)."""
++import _paths  # noqa: F401
+ import struct
+ import sys
+ import unittest
+diff --git a/tests/test_collision_dae_export.py b/tests/test_collision_dae_export.py
+index 012b737..c8e4672 100644
+--- a/tests/test_collision_dae_export.py
++++ b/tests/test_collision_dae_export.py
+@@ -1,4 +1,5 @@
+ """Synthetic regression tests comparing exported strip normals with the MW/Carbon rule."""
++import _paths  # noqa: F401
+ import sys
+ import unittest
+ from pathlib import Path
+diff --git a/tests/test_collision_proof.py b/tests/test_collision_proof.py
+index 53d0021..39bf05f 100644
+--- a/tests/test_collision_proof.py
++++ b/tests/test_collision_proof.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests of the road collision proof: wall crossings, angle, height, replacement and soft joins."""
++import _paths  # noqa: F401
+ import math
+ import sys
+ import unittest
+diff --git a/tests/test_collision_surfaces.py b/tests/test_collision_surfaces.py
+index 037198c..fbbe94e 100644
+--- a/tests/test_collision_surfaces.py
++++ b/tests/test_collision_surfaces.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for the collision surface census and the VLT hash (no game files needed)."""
++import _paths  # noqa: F401
+ import pathlib as _pl, sys as _sys
+ _sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ['common', 'region', 'scenery', 'solids_materials']]
+ 
+diff --git a/tests/test_common_shims.py b/tests/test_common_shims.py
+index 54c0c8a..f881f4d 100644
+--- a/tests/test_common_shims.py
++++ b/tests/test_common_shims.py
+@@ -1,4 +1,5 @@
+ """Old flat module names must stay the same module objects as the new common/ ones (shims), so nothing that imports them changes."""
++import _paths  # noqa: F401
+ import importlib
+ import pathlib
+ import sys
+diff --git a/tests/test_export_sections_override_names.py b/tests/test_export_sections_override_names.py
+index 2db2a99..bbfeefa 100644
+--- a/tests/test_export_sections_override_names.py
++++ b/tests/test_export_sections_override_names.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for the overrideNames table of sections.json (no game files needed)."""
++import _paths  # noqa: F401
+ import json
+ import pathlib
+ import sys
+diff --git a/tests/test_flare_lights_beamng.py b/tests/test_flare_lights_beamng.py
+index 857eda0..a9a78be 100644
+--- a/tests/test_flare_lights_beamng.py
++++ b/tests/test_flare_lights_beamng.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for the Carbon flare -> BeamNG exporter (no game assets needed)."""
++import _paths  # noqa: F401
+ import importlib.util
+ import json
+ import tempfile
+diff --git a/tests/test_game_folder.py b/tests/test_game_folder.py
+index 884f541..8f73c6a 100644
+--- a/tests/test_game_folder.py
++++ b/tests/test_game_folder.py
+@@ -1,3 +1,4 @@
++import _paths  # noqa: F401
+ import os
+ import pathlib
+ import sys
+diff --git a/tests/test_light_pack_beamng.py b/tests/test_light_pack_beamng.py
+index f4e0658..69eadb2 100644
+--- a/tests/test_light_pack_beamng.py
++++ b/tests/test_light_pack_beamng.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for the light pack -> BeamNG exporter (no game assets needed)."""
++import _paths  # noqa: F401
+ import importlib.util
+ import json
+ import tempfile
+diff --git a/tests/test_nfs_vlt.py b/tests/test_nfs_vlt.py
+index f4d7565..0cd1cab 100644
+--- a/tests/test_nfs_vlt.py
++++ b/tests/test_nfs_vlt.py
+@@ -1,3 +1,4 @@
++import _paths  # noqa: F401
+ import os
+ import pathlib
+ import sys
+diff --git a/tests/test_node_links.py b/tests/test_node_links.py
+index f450e41..b56de0d 100644
+--- a/tests/test_node_links.py
++++ b/tests/test_node_links.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests of the node links: one link per decision segment, spanner thinning, NoTraffic, walls, extension pieces."""
++import _paths  # noqa: F401
+ import sys
+ import unittest
+ from pathlib import Path
+diff --git a/tests/test_race_builder.py b/tests/test_race_builder.py
+index b9e5e51..441d172 100644
+--- a/tests/test_race_builder.py
++++ b/tests/test_race_builder.py
+@@ -1,4 +1,5 @@
+ """Race builder: the corner markers become invisible route nodes between the checkpoints, in the order of the route file."""
++import _paths  # noqa: F401
+ import sys
+ import tempfile
+ import unittest
+diff --git a/tests/test_road_network_export.py b/tests/test_road_network_export.py
+index 58e2c0c..fffc705 100644
+--- a/tests/test_road_network_export.py
++++ b/tests/test_road_network_export.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for road_network.json and the lane helpers (no game files needed)."""
++import _paths  # noqa: F401
+ import json
+ import pathlib
+ import struct
+diff --git a/tests/test_sequence_strips.py b/tests/test_sequence_strips.py
+index 9b37391..6f81aff 100644
+--- a/tests/test_sequence_strips.py
++++ b/tests/test_sequence_strips.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for specconvert/sequence_strips.py (no texconv, no game assets needed)."""
++import _paths  # noqa: F401
+ import copy
+ import importlib.util
+ import json
+diff --git a/tests/test_tk_ui.py b/tests/test_tk_ui.py
+index a2fb330..dd54f4c 100644
+--- a/tests/test_tk_ui.py
++++ b/tests/test_tk_ui.py
+@@ -1,3 +1,4 @@
++import _paths  # noqa: F401
+ import os
+ import pathlib
+ import sys
+diff --git a/tests/test_traffic_corridors.py b/tests/test_traffic_corridors.py
+index c03275d..06e7aad 100644
+--- a/tests/test_traffic_corridors.py
++++ b/tests/test_traffic_corridors.py
+@@ -1,4 +1,5 @@
+ """Synthetic tests for the standalone traffic corridor converter (no game files needed)."""
++import _paths  # noqa: F401
+ import json
+ import math
+ import tempfile
+diff --git a/tests/test_traffic_node_editor_ui.py b/tests/test_traffic_node_editor_ui.py
+index 0335219..2494f0c 100644
+--- a/tests/test_traffic_node_editor_ui.py
++++ b/tests/test_traffic_node_editor_ui.py
+@@ -1,5 +1,6 @@
+ """Exporter tab behaviour of the traffic node editor: settings changes mark the preview out of date instead of rebuilding.
+ Needs a display (skipped without one)."""
++import _paths  # noqa: F401
+ import sys
+ import unittest
+ from pathlib import Path
+diff --git a/tests/test_traffic_topology.py b/tests/test_traffic_topology.py
+index bafd162..0c63f28 100644
+--- a/tests/test_traffic_topology.py
++++ b/tests/test_traffic_topology.py
+@@ -1,4 +1,5 @@
+ """Unit tests for the enhanced traffic topology and lane-pair helpers."""
++import _paths  # noqa: F401
+ import sys
+ import unittest
+ from pathlib import Path

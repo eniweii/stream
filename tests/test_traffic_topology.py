@@ -1,4 +1,5 @@
 """Unit tests for the enhanced traffic topology and lane-pair helpers."""
+import _paths  # noqa: F401
 import sys
 import unittest
 from pathlib import Path

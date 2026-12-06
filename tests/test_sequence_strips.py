@@ -1,4 +1,5 @@
 """Synthetic tests for specconvert/sequence_strips.py (no texconv, no game assets needed)."""
+import _paths  # noqa: F401
 import copy
 import importlib.util
 import json

@@ -1,4 +1,5 @@
 """Synthetic tests for the overrideNames table of sections.json (no game files needed)."""
+import _paths  # noqa: F401
 import json
 import pathlib
 import sys

@@ -1,6 +1,6 @@
 # Traffic Node Editor & Exporter
 
-Standalone Tkinter tool for building and iterating a BeamNG AI road network from the already-parsed NFS CARP / `WRoadNetwork` data. It does **not** import or modify `viewers/nfs_region_viewer.py`.
+Standalone Tkinter tool for building and iterating a BeamNG AI road network from the already-parsed NFS CARP / `WRoadNetwork` data. It does **not** import or modify `stream/modules/viewers/nfs_region_viewer.py`.
 
 ## Install into `eniweii/stream`
 

@@ -1,4 +1,5 @@
 """Synthetic tests of the road collision proof: wall crossings, angle, height, replacement and soft joins."""
+import _paths  # noqa: F401
 import math
 import sys
 import unittest

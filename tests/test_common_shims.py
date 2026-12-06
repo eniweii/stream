@@ -1,4 +1,5 @@
 """Old flat module names must stay the same module objects as the new common/ ones (shims), so nothing that imports them changes."""
+import _paths  # noqa: F401
 import importlib
 import pathlib
 import sys

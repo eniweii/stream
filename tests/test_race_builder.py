@@ -1,4 +1,5 @@
 """Race builder: the corner markers become invisible route nodes between the checkpoints, in the order of the route file."""
+import _paths  # noqa: F401
 import sys
 import tempfile
 import unittest

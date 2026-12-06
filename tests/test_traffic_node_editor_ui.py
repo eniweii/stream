@@ -1,5 +1,6 @@
 """Exporter tab behaviour of the traffic node editor: settings changes mark the preview out of date instead of rebuilding.
 Needs a display (skipped without one)."""
+import _paths  # noqa: F401
 import sys
 import unittest
 from pathlib import Path

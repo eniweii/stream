@@ -1,4 +1,5 @@
 """Synthetic tests of the node links: one link per decision segment, spanner thinning, NoTraffic, walls, extension pieces."""
+import _paths  # noqa: F401
 import sys
 import unittest
 from pathlib import Path

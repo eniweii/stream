@@ -1,4 +1,5 @@
 """Synthetic tests for road_network.json and the lane helpers (no game files needed)."""
+import _paths  # noqa: F401
 import json
 import pathlib
 import struct

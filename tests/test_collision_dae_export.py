@@ -1,4 +1,5 @@
 """Synthetic regression tests comparing exported strip normals with the MW/Carbon rule."""
+import _paths  # noqa: F401
 import sys
 import unittest
 from pathlib import Path

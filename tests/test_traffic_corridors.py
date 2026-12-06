@@ -1,4 +1,5 @@
 """Synthetic tests for the standalone traffic corridor converter (no game files needed)."""
+import _paths  # noqa: F401
 import json
 import math
 import tempfile
