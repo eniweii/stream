@@ -107,9 +107,12 @@ class Vault:
 
 
 def has_game_files(path):
-    import nfs_vlt
-    names = set(n.lower() for n in os.listdir(path)) if os.path.isdir(path) else set()
-    return all(n in names for n in nfs_vlt.PROFILES["CARBON"]["files"])
+    """True when the Carbon attribute bins are in the folder (the game root or its GLOBAL folder)."""
+    import nfs_vlt          # puts the repo root on sys.path
+    from common.game.folder import GameFolder
+    if not os.path.isdir(path):
+        return False
+    return len(GameFolder(path, "CARBON").attrib_paths(strict=False)) == len(nfs_vlt.PROFILES["CARBON"]["files"])
 
 
 def vec(d):
