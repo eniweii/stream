@@ -6,3 +6,7 @@ __pycache__/
 outputs/*
 !outputs/.gitkeep
 specconvert/texconv.exe
+L5RA.BUN
+STREAML8R_MW2.BUN
+STREAML5RA.BUN
+move_to_structure.bat
