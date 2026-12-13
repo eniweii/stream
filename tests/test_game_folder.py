@@ -25,7 +25,7 @@ class GameFolderTests(unittest.TestCase):
         for n in ("ATTRIBUTES.BIN", "Fe_Attrib.bin", "gameplay.BIN"):
             touch(os.path.join(self.root, "Global", n))
         touch(os.path.join(self.root, "TRACKS", "L5RA.BUN"), b"x")
-        touch(os.path.join(self.root, "TRACKS", "STREAML5RA.BUN"), b"JDLZ\x02" + b"\0" * 20)
+        touch(os.path.join(self.root, "TRACKS", "STREAML5RA.BUN"), b"JDLZ\x02\x10\0\0" + bytes([10, 0, 0, 0, 30, 0, 0, 0]) + bytes([0, 0, 0, 0]) + b"x" * 5)
         touch(os.path.join(self.root, "TRACKS", "STREAML5RA_PERM.BUN"), b"x")
 
     def tearDown(self):
@@ -59,11 +59,15 @@ class GameFolderTests(unittest.TestCase):
     def test_packed_files_are_named_not_skipped(self):
         gf = GameFolder(self.root, "CARBON")
         self.assertEqual(gf.read("TRACKS/L5RA.BUN"), b"x")
+        raw = gf.read("TRACKS/STREAML5RA.BUN", unpack=False)
+        self.assertEqual(len(raw), 25)
+        self.assertEqual(packer_of(raw), "JDLZ")
+        self.assertEqual(len(gf.read("TRACKS/STREAML5RA.BUN")), 10)     # unpacked: the header says 10 bytes
+        touch(os.path.join(self.root, "TRACKS", "BAD.BUN"), b"RFPK\x01\x10\0\0" + bytes(8) + bytes([0, 0, 0, 0]))
+        gf.refresh()
         with self.assertRaises(PackedError) as cm:
-            gf.read("TRACKS/STREAML5RA.BUN")
-        self.assertIn("JDLZ", str(cm.exception))
-        self.assertEqual(len(gf.read("TRACKS/STREAML5RA.BUN", unpack=False)), 25)
-        self.assertEqual(packer_of(b"RFPK\x01rest"), "RFPK")
+            gf.read("TRACKS/BAD.BUN")
+        self.assertIn("RFPK", str(cm.exception))
         self.assertEqual(packer_of(b"JDLZ\x03"), "")
 
     def test_report_lists_gaps(self):

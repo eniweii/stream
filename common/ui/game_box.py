@@ -9,21 +9,20 @@ The folder can be the game root or its GLOBAL folder. The status line says what 
 import tkinter as tk
 from tkinter import filedialog, ttk
 
-from common.game import profiles, settings
-from common.game.folder import GameFolder
+from common.game import profiles
+from common.game.context import GameContext
 from common.ui.tk_ui import WrapLabel
 
 
 class GameBox(ttk.LabelFrame):
-    def __init__(self, parent, on_change=None, remember=True):
+    def __init__(self, parent, on_change=None, remember=True, context=None):
         super().__init__(parent, text="Game", padding=4)
         self._on_change = on_change
-        self._remember = remember
-        saved = settings.load() if remember else {"game": profiles.DEFAULT_GAME, "folder": ""}
-        self.game_var = tk.StringVar(value=saved["game"])
-        self.folder_var = tk.StringVar(value=saved["folder"])
+        self.context = context if context is not None else GameContext(remember=remember)
+        self.game_var = tk.StringVar(value=self.context.game)
+        self.folder_var = tk.StringVar(value=self.context.folder)
         self._labels = dict((profiles.label(k), k) for k in profiles.keys())
-        self._label_var = tk.StringVar(value=profiles.label(saved["game"]))
+        self._label_var = tk.StringVar(value=profiles.label(self.context.game))
         self.columnconfigure(1, weight=1)
         ttk.Label(self, text="Game").grid(row=0, column=0, sticky="w")
         self._combo = ttk.Combobox(self, textvariable=self._label_var, values=list(self._labels), state="readonly", width=34)
@@ -43,14 +42,9 @@ class GameBox(ttk.LabelFrame):
         return self.game_var.get()
 
     def game_folder(self):
-        path = self.folder_var.get().strip()
-        if not path:
-            return None
-        try:
-            gf = GameFolder(path, self.game())
-        except OSError:
-            return None
-        return gf if gf.global_dir() or gf.tracks_dir() else None
+        self.context.set(self.game(), self.folder_var.get().strip())
+        gf = self.context.game_folder()
+        return gf if gf is not None and (gf.global_dir() or gf.tracks_dir()) else None
 
     def _game_picked(self, _e=None):
         self.game_var.set(self._labels.get(self._label_var.get(), profiles.DEFAULT_GAME))
@@ -64,8 +58,7 @@ class GameBox(ttk.LabelFrame):
             self._changed()
 
     def _changed(self):
-        if self._remember:
-            settings.save(self.game(), self.folder_var.get().strip())
+        self.context.set(self.game(), self.folder_var.get().strip())
         self._refresh_status()
         if self._on_change:
             self._on_change()

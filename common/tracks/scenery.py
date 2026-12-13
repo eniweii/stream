@@ -439,12 +439,8 @@ class StreamScenery:
                 f"section(s), {len(self.groups)} group(s)")
 
 
-def load_stream_scenery(path):
-    # Whole-file read, same convention as nfs_region_parser.load_region_file -
-    # fine for region-sized files, worth revisiting if a real stream file
-    # turns out too large to comfortably fit in memory this way.
-    data = open(path, 'rb').read()
-
+def parse_stream_scenery(data):
+    """StreamScenery of the bytes of a stream file (the file as it is, unpacked)."""
     sections = {}
     overrides = []
     groups = []
@@ -462,7 +458,15 @@ def load_stream_scenery(path):
         elif raw_id == SCENERY_GROUPS_ID:
             groups.extend(_parse_groups(data, payload_start, length))
 
-    result = StreamScenery(sections, overrides, groups)
+    return StreamScenery(sections, overrides, groups)
+
+
+def load_stream_scenery(path):
+    # Whole-file read, same convention as nfs_region_parser.load_region_file -
+    # fine for region-sized files, worth revisiting if a real stream file
+    # turns out too large to comfortably fit in memory this way.
+    data = open(path, 'rb').read()
+    result = parse_stream_scenery(data)
     print(f"[nfs_stream_scenery] {result.summary()}")
     return result
 

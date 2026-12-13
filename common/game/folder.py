@@ -6,28 +6,22 @@
     data = gf.read("TRACKS/L5RA.BUN")                   # bytes (cached); packed files raise PackedError for now
     print(gf.report())
 
-Read-only. Packed files (JDLZ, HUFF, COMP, RFPK) are recognised and named, but the unpackers are not ported yet: the
-error says which packer it is, so the gap is visible (see report()).
+Read-only. Packed files (JDLZ, HUFF, COMP, RFPK, block files) are unpacked with common/pack; a file that cannot be unpacked raises
+PackedError that names the packer and the reason, so a gap is never silent. read(rel, unpack=False) gives the file as it is.
 """
 import os
 
+from ..pack import unpack as _unpack
 from . import profiles
 
 MAX_CACHE = 160 * 1024 * 1024
-PACKERS = ((b"JDLZ", 0x02, "JDLZ"), (b"HUFF", 0x01, "HUFF"), (b"COMP", 0x01, "COMP"), (b"RFPK", 0x01, "RFPK"))
-
-
 class PackedError(Exception):
     pass
 
 
 def packer_of(data):
-    """Name of the whole-file packer of these bytes, '' if none (same test as Ternary's bin.packer, without blocks)."""
-    head = bytes(data[:5])
-    for magic, ver, name in PACKERS:
-        if len(head) == 5 and head[:4] == magic and head[4] == ver:
-            return name
-    return ""
+    """Name of the whole-file packer of these bytes ('JDLZ', 'HUFF', 'COMP', 'RFPK', 'blocks'), '' if none."""
+    return _unpack.packer(bytes(data[:24]))
 
 
 class GameFolder(object):
@@ -39,6 +33,7 @@ class GameFolder(object):
         self._lists = {}
         self._cache = {}
         self._cache_bytes = 0
+        self._vault = None
 
     # ----------------------------------------------------------------------------------------- finding
     def _find_root(self, folder):
@@ -61,6 +56,10 @@ class GameFolder(object):
             except OSError:
                 self._lists[folder] = {}
         return self._lists[folder]
+
+    def refresh(self):
+        """Forget the folder listings (files were added or removed behind our back)."""
+        self._lists = {}
 
     def path(self, rel):
         """Real path of a file by its path below the root, any letter case ('global/GLOBALB.LZC'); None if missing."""
@@ -95,6 +94,13 @@ class GameFolder(object):
             paths.append(os.path.join(g, real))
         return paths
 
+    def vault(self):
+        """The attribute bins of this game as a common.vlt Database (read once, cached). FileNotFoundError when a bin is missing."""
+        if self._vault is None:
+            from ..vlt import reader
+            self._vault = reader.load_files(self.attrib_paths(), self.game)
+        return self._vault
+
     def regions(self):
         """[(region name, region .BUN, stream .BUN or None)] of TRACKS: X.BUN counts as a region when STREAMX.BUN exists."""
         t = self.tracks_dir()
@@ -128,7 +134,10 @@ class GameFolder(object):
         if unpack:
             name = packer_of(data)
             if name:
-                raise PackedError("%s is packed (%s); the unpacker is not ported yet" % (rel, name))
+                try:
+                    data = _unpack.unpack(data)
+                except (ValueError, IndexError) as exc:
+                    raise PackedError("%s is packed (%s) and could not be unpacked: %s" % (rel, name, exc))
         return data
 
     def _remember(self, p, mtime, data):

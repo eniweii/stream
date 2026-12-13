@@ -1,0 +1,5 @@
+# stream: Python 3.9 or newer
+numpy
+pillow
+# gpu renderer for 3d stuff
+wgpu
