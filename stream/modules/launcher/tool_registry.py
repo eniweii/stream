@@ -28,6 +28,8 @@ COMPONENTS = [
     ("sections", "Sections", "Visible sections and their data", [
         ("export_sections", "sections/export_sections.py", "cli", ""),
         ("dump_stacked", "sections/dump_stacked.py", "cli", ""),
+        ("dump_sections (streaming table)", "world/dump_sections.py", "cli", ""),
+        ("dump_effects (flares, emitters, lights)", "world/dump_effects.py", "cli", ""),
     ]),
     ("roads", "Roads", "CARP road network", [
         ("export_road_network", "roads/export_road_network.py", "cli", ""),

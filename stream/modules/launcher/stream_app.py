@@ -5,6 +5,7 @@ Tabs are built when first shown and frozen after a while hidden (Settings: freez
 import pathlib
 import sys
 import tkinter as tk
+from tkinter import filedialog
 from tkinter import ttk
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -127,7 +128,32 @@ class StreamApp(object):
         dcombo.grid(row=4, column=0, columnspan=2, sticky="ew")
         info = WrapLabel(f, text="")
         info.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        ttk.Button(f, text="Close", command=dlg.destroy).grid(row=6, column=1, sticky="e", pady=8)
+        ttk.Button(f, text="Close", command=dlg.destroy).grid(row=8, column=1, sticky="e", pady=8)
+        ttk.Label(f, text="dx9dec folder (the game's shaders are built with it)").grid(row=6, column=0, sticky="w", pady=(10, 0))
+        saved = prefs.load()
+        xvar = tk.StringVar(value=saved["dx9dec"])
+        line = ttk.Frame(f)
+        line.grid(row=7, column=0, columnspan=2, sticky="ew")
+        line.columnconfigure(0, weight=1)
+
+        def set_dx9dec(*_):
+            prefs.save(dx9dec=xvar.get().strip())
+
+        def browse_dx9dec():
+            d = filedialog.askdirectory(title="Folder that holds dx9dec", parent=dlg)
+            if d:
+                xvar.set(d)
+                set_dx9dec()
+        entry = ttk.Entry(line, textvariable=xvar)
+        entry.grid(row=0, column=0, sticky="ew")
+        entry.bind("<FocusOut>", set_dx9dec)
+        entry.bind("<Return>", set_dx9dec)
+        ttk.Button(line, text="Browse...", command=browse_dx9dec).grid(row=0, column=1, padx=4)
+        ttk.Label(line, text="Shader detail").grid(row=0, column=2, padx=(8, 2))
+        lvar = tk.StringVar(value="High" if saved["shader_detail"] == 3 else "Medium")
+        level = ttk.Combobox(line, textvariable=lvar, values=["High", "Medium"], state="readonly", width=8)
+        level.grid(row=0, column=3)
+        level.bind("<<ComboboxSelected>>", lambda _e: prefs.save(shader_detail=3 if lvar.get() == "High" else 2))
         keys = [""]
 
         def fill():

@@ -111,6 +111,20 @@ class _GpuBackend(object):
         self.name = "Vulkan: " + self.r.name
         self.software = self.r.is_software
         self.scenes = {}
+        self.worlds = {}                # owner -> world_session.Session
+
+    def world(self, owner, what, args):
+        """A streamed world for a view: what = 'open' (region, stream), 'focus' (x, y, z) or 'options' (dict)."""
+        from . import world_gpu, world_session
+        if what == "open":
+            self.drop(owner)
+            self.worlds[owner] = world_session.Session(world_gpu.WorldGpu(self.r), *args)
+        elif owner in self.worlds:
+            if what == "focus":
+                self.worlds[owner].set_focus(*args)
+            else:
+                self.worlds[owner].gpu.set_options(args[0])
+                self.worlds[owner].revision += 1
 
     def set_scene(self, owner, sc, new_textures):
         before = set(self.r.tex_cache)
@@ -132,6 +146,9 @@ class _GpuBackend(object):
 
     def drop(self, owner):
         self.scenes.pop(owner, None)
+        session = self.worlds.pop(owner, None)
+        if session is not None:
+            session.close()
 
     def update_vertices(self, owner, pos, nrm):
         if owner in self.scenes:
@@ -142,6 +159,10 @@ class _GpuBackend(object):
             self.r.update_palette(matrices, self.scenes[owner])
 
     def render(self, owner, cam, w, h, mode, shading, fast):
+        session = self.worlds.get(owner)
+        if session is not None:
+            session.gpu.options["untextured"] = mode != "textured"
+            return session.gpu.render(cam, w, h)
         return self.r.render(cam, w, h, mode, shading, scene=self.scenes.get(owner, _EMPTY_SCENE))        # a view without a scene draws the background
 
 
@@ -178,8 +199,22 @@ def server_main(conn, backend, shm_names, device=""):
         be = _CpuBackend()
     conn.send(("hello", be.name, bool(be.software), note, adapters))
     slot = 0
+    worlds = getattr(be, "worlds", {})
+    sent = {}                                                      # owner -> the world revision the window knows
     try:
         while True:
+            for owner, session in list(worlds.items()):
+                try:
+                    session.step()
+                    key = (session.revision, len(session.failed))
+                    if sent.get(owner) != key:
+                        sent[owner] = key
+                        conn.send(("world", owner, session.state()))
+                except Exception:
+                    conn.send(("error", traceback.format_exc()))
+            # while a world is open, wake up to take in loaded sections even when the window sends nothing
+            if worlds and not conn.poll(0.03):
+                continue
             batch = [conn.recv()]
             while conn.poll(0):
                 batch.append(conn.recv())
@@ -198,6 +233,18 @@ def server_main(conn, backend, shm_names, device=""):
                         be.update_palette(m[1], m[2])
                     elif kind == "drop":
                         be.drop(m[1])
+                        sent.pop(m[1], None)
+                    elif kind == "world":
+                        _, owner, what, args = m
+                        try:
+                            if not hasattr(be, "world"):
+                                raise RuntimeError("the streamed world needs the GPU renderer (pip install wgpu); " + (note or "Settings: renderer"))
+                            be.world(owner, what, args)
+                            if what == "open":
+                                sent.pop(owner, None)
+                        except Exception as exc:
+                            conn.send(("world", owner, dict(error="%s: %s" % (type(exc).__name__, exc))))
+                            conn.send(("error", traceback.format_exc()))
                     elif kind == "render":
                         old = renders.pop(m[2], None)
                         if old is not None:                 # superseded before it was drawn: answer it empty so the client stops waiting
@@ -247,6 +294,7 @@ class Engine(object):
         self.frames = {}                 # owner -> newest finished picture not yet taken
         self.scene_sent = 0
         self.ready = False
+        self.world_states = {}          # owner -> newest state of its streamed world
 
     # ------------------------------------------------------------------------------------- process
     def start(self):
@@ -336,6 +384,19 @@ class Engine(object):
             self._send(("drop", owner))
         self.pending.pop(owner, None)
         self.frames.pop(owner, None)
+        self.world_states.pop(owner, None)
+
+    # ------------------------------------------------------------------------------------- streamed world
+    def world_open(self, region_path, stream_path, owner=0):
+        self.start()
+        self.world_states.pop(owner, None)
+        self._send(("world", owner, "open", (region_path, stream_path)))
+
+    def world_focus(self, x, y, z, owner=0):
+        self._send(("world", owner, "focus", (float(x), float(y), float(z))))
+
+    def world_options(self, options, owner=0):
+        self._send(("world", owner, "options", (dict(options),)))
 
     # ------------------------------------------------------------------------------------- frames
     def request(self, cam, w, h, mode="textured", shading="smooth", fast=False, scale=1.0, owner=0):
@@ -371,6 +432,8 @@ class Engine(object):
                 elif m[0] == "scene_ok":
                     for t in m[1]:
                         self.sent.discard(t)
+                elif m[0] == "world":
+                    self.world_states[m[1]] = m[2]
                 elif m[0] == "error":
                     self.errors.append(m[1])
                 elif m[0] == "frame":

@@ -87,13 +87,14 @@ fn fs_wire(i : VOut) -> @location(0) vec4<f32> {
 """
 
 
-def view_proj(cam, w, h):
+def view_proj(cam, w, h, near=None, far=None):
     """Row-major 4x4 (clip = M @ [x y z 1]) for a camera: right-handed view, WebGPU depth range 0..1."""
     eye, f, right, up = cam.basis()
     view = np.eye(4)
     view[0, :3], view[1, :3], view[2, :3] = right, up, -f
     view[:3, 3] = -view[:3, :3] @ eye
-    near, far = max(cam.dist * 0.003, 0.002), cam.dist * 400.0
+    near = near or max(cam.dist * 0.003, 0.002)
+    far = far or cam.dist * 400.0
     t = 1.0 / math.tan(cam.fov / 2.0)
     proj = np.zeros((4, 4))
     proj[0, 0], proj[1, 1] = t / (w / float(h)), t
@@ -155,7 +156,8 @@ class GpuRenderer(object):
         info = adapter.info
         self.name = "%s (%s)" % (info.get("device", "?"), info.get("backend_type", "?"))
         self.is_software = info.get("adapter_type") == "CPU"
-        self.device = adapter.request_device_sync()
+        features = ["texture-compression-bc"] if "texture-compression-bc" in adapter.features else []   # DXT textures as stored
+        self.device = adapter.request_device_sync(required_features=features)
         d = self.device
         self.module = d.create_shader_module(code=SHADER)
         self.globals_buf = d.create_buffer(size=96, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)

@@ -17,13 +17,13 @@ class PrefsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             prefs._PATH = os.path.join(d, "s", "ui.json")
             try:
-                self.assertEqual(prefs.load(), {"renderer": "auto", "freeze_after": 30, "device": ""})
+                self.assertEqual(prefs.load(), {"renderer": "auto", "freeze_after": 30, "device": "", "dx9dec": "", "shader_detail": 3})
                 prefs.save(renderer="gpu")
                 prefs.save(freeze_after=5, device="X|Vulkan")
-                self.assertEqual(prefs.load(), {"renderer": "gpu", "freeze_after": 5, "device": "X|Vulkan"})
+                self.assertEqual(prefs.load(), {"renderer": "gpu", "freeze_after": 5, "device": "X|Vulkan", "dx9dec": "", "shader_detail": 3})
                 with open(prefs._PATH, "w") as f:
                     f.write('{"renderer": "vulkan2", "freeze_after": -4, "device": 7}')
-                self.assertEqual(prefs.load(), {"renderer": "auto", "freeze_after": 30, "device": ""})
+                self.assertEqual(prefs.load(), {"renderer": "auto", "freeze_after": 30, "device": "", "dx9dec": "", "shader_detail": 3})
             finally:
                 prefs._PATH = old
 

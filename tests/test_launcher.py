@@ -29,7 +29,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_every_script_of_a_component_is_listed_or_a_library(self):
         listed = set(rel for _k, _t, _d, tools in tool_registry.COMPONENTS for _l, rel, _kd, _df in tools)
-        libraries = {"viewers/road_lanes.py"}
+        libraries = {"viewers/road_lanes.py", "world/stream_view.py"}
         for p in (ROOT / "stream" / "modules").glob("*/*.py"):
             rel = p.parent.name + "/" + p.name
             if p.parent.name in ("launcher", "apt", "fng", "files") or p.name == "__init__.py" or p.name.endswith("_tab.py"):

@@ -29,6 +29,8 @@ from common.ui.tabs import Tab  # noqa: E402
 from common.ui.tk_ui import WrapLabel, paned  # noqa: E402
 from common.ui.viewport import Viewport  # noqa: E402
 
+import stream_view  # noqa: E402
+
 DEFAULT_BUDGET = 200000
 LOD_NAMES = ["A", "B", "C", "D"]
 
@@ -103,6 +105,12 @@ class WorldTab(Tab):
         self.combo.bind("<<ComboboxSelected>>", lambda e: self.load_file(self._abs(self.file_var.get())))
         self.combo.bind("<Return>", lambda e: self.load_file(self._abs(self.file_var.get())))
         ttk.Button(top, text="Browse...", command=self._browse).grid(row=0, column=2, padx=4)
+        self.stream_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(top, text="Stream like the game", variable=self.stream_var, command=self._switch).grid(row=0, column=3, padx=4)
+        self.sections_frame = ttk.Frame(f)
+        self.sections_frame.pack(fill=tk.BOTH, expand=True)
+        self.streamer = stream_view.StreamView(f, self.host)
+        f, outer = self.sections_frame, f
         self.info = WrapLabel(f, text="Pick a stream file (TRACKS/STREAML5RA.BUN ...) to see its scenery.")
         self.info.pack(fill=tk.X)
 
@@ -118,7 +126,7 @@ class WorldTab(Tab):
         lod.bind("<<ComboboxSelected>>", lambda e: self.rebuild())
         ttk.Label(opts, text="Triangles").pack(side=tk.LEFT, padx=(8, 2))
         self.budget_var = tk.IntVar(value=DEFAULT_BUDGET)
-        sp = ttk.Spinbox(opts, from_=10000, to=2000000, increment=50000, textvariable=self.budget_var, width=9, command=self.rebuild)
+        sp = ttk.Spinbox(opts, from_=10000, to=2000000, increment=50000, textvariable=self.budget_var, width=9, command=self.rebuild, format="%.0f")
         sp.pack(side=tk.LEFT)
         sp.bind("<Return>", lambda e: self.rebuild())
         tf = ttk.Frame(left)
@@ -150,7 +158,7 @@ class WorldTab(Tab):
         main.add(self.view, weight=1)
         self.host.later(100, self._poll)
         self._refresh_candidates()
-        return f
+        return outer
 
     # ----------------------------------------------------------------------------------------- files
     def _abs(self, rel):
@@ -174,12 +182,32 @@ class WorldTab(Tab):
             self.file_var.set(path)
             self.load_file(path)
 
+    # ----------------------------------------------------------------------------------------- streaming mode
+    def _switch(self):
+        path = self._abs(self.file_var.get()) if self.file_var.get() else ""
+        if self.stream_var.get():
+            self._token = self._mesh_token = None
+            self._clear()
+            self.sections_frame.pack_forget()
+            self.streamer.pack(fill=tk.BOTH, expand=True)
+            if path:
+                self.streamer.load_file(path)
+        else:
+            self.streamer.close()
+            self.streamer.pack_forget()
+            self.sections_frame.pack(fill=tk.BOTH, expand=True)
+            if path:
+                self.load_file(path)
+
     def open_path(self, path, **options):
         self.file_var.set(path)
         self.load_file(path)
 
     def load_file(self, path, sync=False):
         self.path = path
+        if self.stream_var.get():                           # streaming: the file is read section by section, not here
+            self.streamer.load_file(path)
+            return
         self._clear()
         self.info.configure(text="Reading %s ..." % os.path.basename(path))
         token = self._token = object()
@@ -329,12 +357,18 @@ class WorldTab(Tab):
 
     # ----------------------------------------------------------------------------------------- freezing
     def suspend(self):
+        if self.stream_var.get():
+            self.streamer.close()
+            return True
         self._token = self._mesh_token = None
         self._want = list(self.visible)
         self._clear()
         return True
 
     def resume(self):
+        if self.stream_var.get():
+            self.streamer.open()
+            return
         if self.path:
             self.load_file(self.path)
 

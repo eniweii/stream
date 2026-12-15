@@ -104,6 +104,7 @@ class VertexSet(object):
         self.n = n
         self.position = np.zeros((n, 3), np.float32)
         self.normal = self.color = self.texcoords = self.tangent = self.blend_weight = self.blend_indices = None
+        self.handedness = None          # tangent W (the bitangent's sign), for the normal-mapped effects
 
     @classmethod
     def from_vertices(cls, vertices):
@@ -305,6 +306,11 @@ def _fill_vertices(vset, buf, pos, count, stride, effect_id, first):
             cur = np.zeros((vset.n,) if f == 'color' else (vset.n, w), np.uint32 if f == 'color' else np.float32)
             setattr(vset, f, cur)
         cur[first:first + count] = a[:, 0] if f == 'color' else a
+    off = layout.get('tangent')
+    if count and off is not None and stride >= off + 16 and effect_id in (EFFECT_WORLD_NORMAL_MAP, EFFECT_WORLD_REFLECT_SHADER):
+        if vset.handedness is None:
+            vset.handedness = np.ones(vset.n, np.float32)
+        vset.handedness[first:first + count] = np.ndarray((count,), dtype='<f4', buffer=buf, offset=pos + off + 12, strides=(stride,))
 
 
 def _assemble_vertices(solid, vertex_buffers, num_vertices_total):
