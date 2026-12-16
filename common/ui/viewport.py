@@ -63,6 +63,8 @@ class Viewport(ttk.Frame):
         self.canvas.bind("<ButtonPress-3>", lambda e: self._press(e, "pan"))
         for b in ("<B1-Motion>", "<B2-Motion>", "<B3-Motion>"):
             self.canvas.bind(b, self._motion)
+        for b in ("<ButtonRelease-1>", "<ButtonRelease-2>", "<ButtonRelease-3>"):
+            self.canvas.bind(b, self._release)
         self.canvas.bind("<MouseWheel>", lambda e: self._zoom(0.88 if e.delta > 0 else 1.14))
         self.canvas.bind("<Button-4>", lambda e: self._zoom(0.88))
         self.canvas.bind("<Button-5>", lambda e: self._zoom(1.14))
@@ -191,6 +193,9 @@ class Viewport(ttk.Frame):
     def _press(self, e, kind):
         self._drag = (kind, e.x, e.y)
         self.canvas.focus_set()
+
+    def _release(self, e):
+        self._drag = None
 
     def _motion(self, e):
         if not self._drag:

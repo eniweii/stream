@@ -14,6 +14,7 @@ from ..pack import unpack as pk
 from ..tpk import reader as tpk
 from ..tracks import effects as effect_reader
 from ..tracks import scenery as scenery_reader
+from ..tracks import texture_anim, world_anim
 
 VERTEX = np.dtype([('pos', '<f4', 3), ('normal', '<f4', 3), ('uv', '<f4', 2), ('color', '<u4'), ('tangent', '<f4', 4)])
 BC_FORMATS = {34: (8, "bc1-rgba-unorm"), 36: (16, "bc2-rgba-unorm"), 38: (16, "bc3-rgba-unorm")}
@@ -32,6 +33,9 @@ class Section(object):
         self.info_index = np.zeros(0, np.int32)
         self.transforms = np.zeros((0, 12), np.float32)
         self.flags = np.zeros(0, np.uint32)
+        self.guids = np.zeros(0, np.uint32)         # scenery guid of every instance: what the world_anim nodes are matched by
+        self.tex_anims = []         # TextureAnimPacks (frame swap) this section holds
+        self.anim_nodes = []        # world_anim rt_nodes this section holds (the library and the planes are in sections 2400 and 2600)
         self.lo = self.hi = None    # bounds of the instances
         self.notes = []
         self.markers = {}           # solid hash -> flare markers
@@ -128,6 +132,7 @@ def decode(number, data, have_solids=(), have_textures=()):
                 s.notes.append("%s: %s" % (t.name, exc))
                 continue
             if d is not None:
+                d["scroll"] = texture_anim.scroll_of(t)      # None when it does not move
                 s.textures[t.key] = d
     try:
         s.markers = effect_reader.markers(data)
@@ -136,7 +141,12 @@ def decode(number, data, have_solids=(), have_textures=()):
     except (ValueError, IndexError, struct.error) as exc:
         s.notes.append("effects: %s" % exc)
     scen = scenery_reader.parse_stream_scenery(data)
-    keys, index, trans, flags, lo, hi = [], [], [], [], [], []
+    try:
+        s.tex_anims = texture_anim.read_packs(data)
+        s.anim_nodes = world_anim.read_nodes(data)
+    except (ValueError, IndexError, struct.error) as exc:
+        s.notes.append("world_anim: %s" % exc)
+    keys, index, trans, flags, guids, lo, hi = [], [], [], [], [], [], []
     for sec in scen.sections.values():
         base = len(keys)
         keys += [list(i.solid_keys)[:4] for i in sec.infos]
@@ -147,6 +157,7 @@ def decode(number, data, have_solids=(), have_textures=()):
             trans.append((r0[0], r1[0], r2[0], p[0], r0[1], r1[1], r2[1], p[1], r0[2], r1[2], r2[2], p[2]))
             index.append(base + inst.info_index)
             flags.append(inst.flags)
+            guids.append(inst.scenery_guid)
             lo.append(inst.bbox_min)
             hi.append(inst.bbox_max)
     if trans:
@@ -154,14 +165,16 @@ def decode(number, data, have_solids=(), have_textures=()):
         s.info_index = np.array(index, np.int32)
         s.transforms = np.array(trans, np.float32)
         s.flags = np.array(flags, np.uint32)
+        s.guids = np.array(guids, np.uint32)
         s.lo = np.min(np.array(lo, np.float32), axis=0)
         s.hi = np.max(np.array(hi, np.float32), axis=0)
     return s
 
 
-def batches(section, available, lod=0, show_hidden=False):
+def batches(section, available, lod=0, show_hidden=False, with_source=False):
     """(transforms (n, 12) sorted by solid, [(solid hash, first instance, count)], missing solid hashes) of a section: every instance
-    takes the solid of its object at this level of detail, else the nearest level that is loaded."""
+    takes the solid of its object at this level of detail, else the nearest level that is loaded. with_source adds a fourth value:
+    for every row of the transforms, the index of its instance in the section's arrays (to find the one a motion belongs to)."""
     order = sorted(range(4), key=lambda i: (abs(i - lod), i))
     per_info, missing = [], set()
     for keys in section.info_keys.tolist():
@@ -171,13 +184,14 @@ def batches(section, available, lod=0, show_hidden=False):
             missing.add(wanted)
         per_info.append(pick)
     if not len(section.info_index):
-        return np.zeros((0, 12), np.float32), [], missing
+        return (np.zeros((0, 12), np.float32), [], missing) + ((np.zeros(0, np.int64),) if with_source else ())
     hashes = np.array(per_info, np.uint32)[section.info_index]
     keep = hashes != 0
     if not show_hidden:
         keep &= (section.flags & HIDDEN_FLAGS) == 0
-    hashes, trans = hashes[keep], section.transforms[keep]
+    hashes, trans, source = hashes[keep], section.transforms[keep], np.flatnonzero(keep)
     order_ = np.argsort(hashes, kind="stable")
-    hashes, trans = hashes[order_], trans[order_]
+    hashes, trans, source = hashes[order_], trans[order_], source[order_]
     values, first, count = np.unique(hashes, return_index=True, return_counts=True)
-    return trans, list(zip(values.tolist(), first.tolist(), count.tolist())), missing
+    out = (trans, list(zip(values.tolist(), first.tolist(), count.tolist())), missing)
+    return out + (source,) if with_source else out

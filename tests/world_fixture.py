@@ -46,20 +46,32 @@ def quad_solid(at, name, h, texture, corners, color=0xFF808080, effect=0, normal
     return chunk(0x80134000, chunk(0x80134010, parts))
 
 
-def texture_pack(key, name="CHECK", size=16):
-    """A plain Carbon texture pack with one DXT1 checker texture."""
+def texture_pack(key, name="CHECK", size=16, scroll=None, variant=False):
+    """A plain Carbon texture pack with one DXT1 checker texture (variant: red and blue). scroll: (type, time step, speed s, speed t,
+    offset s, offset t, scale s, scale t) as the header holds them."""
     def block(c):
         return struct.pack("<HHI", c, c, 0)
-    pixels = b"".join(block(0xFFFF if (x + y) % 2 else 0x7BEF) for y in range(size // 4) for x in range(size // 4))
+    pixels = b"".join(block((0xF800 if (x + y) % 2 else 0x001F) if variant else (0xFFFF if (x + y) % 2 else 0x7BEF)) for y in range(size // 4) for x in range(size // 4))
     head = bytearray(0x59)
     struct.pack_into("<I", head, 0x0C, key)
     struct.pack_into("<ii", head, 0x14, 0, -1)
     struct.pack_into("<i", head, 0x1C, len(pixels))
     struct.pack_into("<hh", head, 0x28, size, size)
     head[0x2E], head[0x32], head[0x58] = 34, 1, len(name) + 1
+    if scroll:
+        head[0x36] = scroll[0]
+        struct.pack_into("<7h", head, 0x3C, *scroll[1:])
     info = chunk(0x33310001, bytes(8) + struct.pack("<i", 8) + bytes(0x60)) + chunk(0x33310002, struct.pack("<II", key, 0))
     info += chunk(0x33310004, bytes(head) + name.encode() + b"\0")
     return chunk(0xB3300000, chunk(0xB3310000, info) + chunk(0xB3320000, chunk(0x33320002, bytes(0x78) + pixels)))
+
+
+def anim_pack(key, fps, frames, name="ANIM"):
+    """A TextureAnimPack: the header chunk and its frame table."""
+    head = bytearray(0x20)
+    head[0x08:0x08 + len(name)] = name.encode()
+    struct.pack_into("<IBBB", head, 0x18, key, len(frames), fps, 0)
+    return chunk(0x33312001, bytes(head)) + chunk(0x33312002, b"".join(struct.pack("<III", k, 0, 0) for k in frames))
 
 
 def scenery(at, number, keys, instances):
@@ -68,13 +80,15 @@ def scenery(at, number, keys, instances):
     infos = chunk(0x34102, b"".join(("OBJ%d" % i).encode().ljust(24, b"\0") + struct.pack("<IIII", k, 0, 0, 0) + bytes(0x48 - 40)
                                     for i, k in enumerate(keys)))
     records = b""
-    for info, pos, flags in instances:
+    for info, pos, flags, *guid in instances:
         r = bytearray(0x60)
         struct.pack_into("<fffI", r, 0, pos[0] - 20, pos[1] - 20, pos[2] - 1, flags)
         struct.pack_into("<fff", r, 0x10, pos[0] + 20, pos[1] + 20, pos[2] + 10)
         struct.pack_into("<fff", r, 0x20, *pos)
         struct.pack_into("<9f", r, 0x2C, 1, 0, 0, 0, 1, 0, 0, 0, 1)
         struct.pack_into("<h", r, 0x54, info)
+        if guid:
+            struct.pack_into("<I", r, 0x50, guid[0])
         records += bytes(r)
     inner = head + infos
     inner += aligned(0x34103, records, at + 8 + len(inner))
@@ -85,16 +99,46 @@ def square(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
 
-def build(folder):
-    """Writes L5RA.BUN and STREAML5RA.BUN into folder, returns their paths."""
+def anim_node(key, guid, transform, speed=(0, 0, 0), angle=0, time_scale=16, frames=(), flags=0):
+    """A world_anim rt_node (0x37250) of the first tree: transform is 16 floats (row vectors), frames 16 floats each."""
+    raw = struct.pack("<16f", *transform) + struct.pack("<IbBBB3IIIhhhHIIhHBBh", key, 0, time_scale, flags, 0, 0, 0, 0, 0, guid, *speed, 0,
+                                                        len(frames), 0, angle, 0, 0, 0, 0)
+    return chunk(0x37250, struct.pack("<I", 0x11111111) + raw)
+
+
+def anim_section(nodes):
+    """Section 2400's body: a counts chunk, then every (node bytes, frames or ()), the frames chunk aligned like the game's."""
+    out = chunk(0x37260, struct.pack("<II", 0x11111111, len(nodes)))
+    for node, frames in nodes:
+        out += node
+        if frames:
+            out += aligned(0x37240, struct.pack("<%df" % (16 * len(frames)), *[v for f in frames for v in f]), len(out))
+    return out
+
+
+def translate(x, y, z):
+    return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]
+
+
+def build(folder, motion=False, texture=None, effect=0):
+    """Writes L5RA.BUN and STREAML5RA.BUN into folder, returns their paths. motion: the wall of section 102 (guid 0xA11) spins
+    around the vertical at 90 degrees per second, a second guid (0xA12) has three authored frames. texture: "scroll" (the checker
+    texture scrolls smoothly in s) or "swap" (it is frame 0 of a pack of two, 4 frames per second)."""
     tex = 0x7E57
     ground = [(-20, -20, 0), (20, -20, 0), (20, 20, 0), (-20, 20, 0)]
     wall = [(-2, 0, 0), (2, 0, 0), (2, 0, 8), (-2, 0, 8)]
-    sections = {2500: texture_pack(tex), 2400: chunk(0x0003414D, bytes(8)), 2600: chunk(0x0003414D, bytes(8))}
+    pack = texture_pack(tex, scroll=(1, 0, 1000, 0, 0, 0, 0, 0) if texture == "scroll" else None)
+    if texture == "swap":
+        pack += texture_pack(tex + 1, "OTHER", variant=True) + anim_pack(0xA9, 4, [tex, tex + 1])
+    sections = {2500: pack, 2400: chunk(0x0003414D, bytes(8)), 2600: chunk(0x0003414D, bytes(8))}
+    if motion:
+        sections[2400] += anim_section([(anim_node(7, 0xA11, translate(10, 5, 0), speed=(0, 0, 90)), ()),
+                                        (anim_node(8, 0xA12, translate(0, 0, 0), frames=[translate(0, 0, 0), translate(10, 0, 0), translate(20, 0, 0)]),
+                                         [translate(0, 0, 0), translate(10, 0, 0), translate(20, 0, 0)])])
     for number, solid_hash, corners, color, places in (
             (101, 0xA1, ground, 0xFF808080, [(0, (0.0, 0.0, 0.0), 0), (0, (40.0, 0.0, 0.0), 0)]),
-            (102, 0xA2, wall, 0xFF3050A0, [(0, (10.0, 5.0, 0.0), 0), (0, (-10.0, 5.0, 0.0), 1 << 1)])):
-        blob = quad_solid(0, "S%d" % number, solid_hash, tex, corners, color)
+            (102, 0xA2, wall, 0xFF3050A0, [(0, (10.0, 5.0, 0.0), 0) + ((0xA11,) if motion else ()), (0, (-10.0, 5.0, 0.0), 1 << 1)])):
+        blob = quad_solid(0, "S%d" % number, solid_hash, tex, corners, color, effect)
         sections[number] = blob + scenery(len(blob), number, [solid_hash], places)
 
     stream, table, offset = bytearray(), b"", 0

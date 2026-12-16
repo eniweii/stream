@@ -133,6 +133,9 @@ class Session(object):
             if s.bundles is None:
                 self.gpu._record(s)
                 changed = True
+            if s.moving_version != self.gpu.anim_version:
+                self.gpu._bind_anim(s)
+                changed = True
         if changed:
             self.revision += 1
         return changed
@@ -163,4 +166,4 @@ class Session(object):
                     draws=sum(s.draws for s in loaded), solids=len(g.meshes), textures=len(g.textures),
                     ground=self.ground(), notes=(g.shader_notes + [n for s in loaded for n in s.data.notes])[:20], effects=sorted(g.effects),
                     sprites=dict(g.sprites.counts), emitters=sum(len(s.data.triggers) for s in loaded),
-                    lights=sum(len(s.data.lights) for s in loaded), effect_note=self.effect_note, animated=g.sprites.animated(), error="")
+                    lights=sum(len(s.data.lights) for s in loaded), effect_note=self.effect_note, animated=g.sprites.animated(), moving=g.moving_count(), live=g.live_count(), error="")

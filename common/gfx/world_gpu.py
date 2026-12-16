@@ -7,10 +7,12 @@ this renderer's distance fog in place of the game's. Blending and the alpha test
 built-in shader draws diffuse * pow(vertex colour, VertexPower) * Brightness."""
 import json
 import os
+import time
 
 import numpy as np
 
 from ..shaders.build import ALPHA_IS_NOT_OPACITY, SKY_EFFECTS
+from ..tracks import texture_anim, world_anim
 from . import world_data
 from .world_sprites import Sprites
 
@@ -20,6 +22,7 @@ struct Globals {
     eye : vec4<f32>,
     fog_colour : vec4<f32>,     // rgb, a = fog on
     params : vec4<f32>,         // vertex power, brightness, fog per metre, textured
+    scroll : vec4<f32>,         // texture offset x, y and scale z, w (0 = none): what moves on its own
 };
 @group(0) @binding(0) var<uniform> g : Globals;
 @group(1) @binding(0) var tex : texture_2d<f32>;
@@ -40,7 +43,7 @@ fn vs(@location(0) p : vec3<f32>, @location(2) uv : vec2<f32>, @location(3) bgra
     var o : VOut;
     o.pos = g.view_proj * vec4<f32>(w, 1.0);
     o.colour = vec4<f32>(pow(bgra.zyx, vec3<f32>(g.params.x)) * g.params.y, bgra.w);
-    o.uv = uv;
+    o.uv = select(uv, uv * g.scroll.zw, g.scroll.z != 0.0) + g.scroll.xy;
     o.fog = 1.0 - (1.0 - exp(-distance(w, g.eye.xyz) * g.params.z)) * g.fog_colour.a;
     return o;
 }
@@ -82,6 +85,7 @@ VERTEX_LAYOUT = [
     dict(array_stride=48, step_mode="instance", attributes=[dict(format="float32x4", offset=16 * i, shader_location=5 + i) for i in range(3)])]
 KINDS = ("opaque", "cutout", "blend", "add", "subtract", "sky")
 FAR_AWAY = (0.0, 0.0, -1.0e6, 1.0)          # headlights: placed where they light nothing
+MOTION_MARGIN = 50.0                        # metres added around the places a moving object reaches, for the view test
 
 
 def _kind(effect, texture):
@@ -103,6 +107,11 @@ class _Loaded(object):
         self.data = data            # world_data.Section without its mesh and texture bytes
         self.bundles = None         # (opaque bundle or None, blended bundle or None)
         self.instances = None
+        self.live = ([], [])        # parts that are drawn every frame (they scroll or swap frames): (kind, mesh, i0, ni, first, count, effect, texture, normal)
+        self.source = None          # for every row of the instance buffer, the instance of the section it is
+        self.moving = []            # [(row, world_anim node)] of the instances that move
+        self.moving_version = -1    # the WorldGpu.anim_version the list was made for
+        self.lo, self.hi = data.lo, data.hi     # what the view test uses: the instances and what moves of them
         self.drawn = self.triangles = self.draws = 0
         self.flares = Sprites.place(data, {})
         self.missing_solids = set()
@@ -117,10 +126,11 @@ class WorldGpu(object):
         d = self.device = renderer.device
         self.has_bc = "texture-compression-bc" in d.features
         self.module = d.create_shader_module(code=SHADER)
-        self.globals_buf = d.create_buffer(size=112, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self.globals_buf = d.create_buffer(size=128, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         layout = d.create_bind_group_layout(entries=[dict(binding=0, visibility=wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT,
                                                           buffer=dict(type="uniform"))])
-        self.g_group = d.create_bind_group(layout=layout, entries=[dict(binding=0, resource=dict(buffer=self.globals_buf, offset=0, size=112))])
+        self.g_group = d.create_bind_group(layout=layout, entries=[dict(binding=0, resource=dict(buffer=self.globals_buf, offset=0, size=128))])
+        self.g_layout = layout
         pl = d.create_pipeline_layout(bind_group_layouts=[layout, renderer.t_layout])
         self.builtin_layout = pl
         self.builtin = {}
@@ -135,8 +145,18 @@ class WorldGpu(object):
         self.textures = {}          # texture hash -> dict(group, usage, owners, nbytes)
         self.sections = {}          # number -> _Loaded
         self.options = dict(lod=0, show_hidden=False, power=1.0, brightness=2.0, fog=True, fog_distance=1500.0, reflection=0.3, shaders="",
-                            flares=True, emitters=True, lights=False)
+                            flares=True, emitters=True, lights=False, animations=True, texture_anim=True)
         self.visible_sections = 0
+        self.started = time.time()
+        self.anim_nodes = {}        # section number -> world_anim nodes it holds
+        self.anim_bank = world_anim.WorldAnimBank()
+        self.anim_version = 0       # counts the changes of the bank: the lists of moving instances are made again
+        self.tex_anims = {}         # section number -> frame-swap packs
+        self.frame_slots = {}       # texture key -> (FrameAnim, slot): the textures that take part in a frame swap
+        self.scroll_buffers = {}    # (effect or -1, texture key) -> dict(buffer, group): the constants of a texture that scrolls
+        self.globals_data = np.zeros(32, np.float32)
+        self.frame_id = 0
+        self.clock = 0.0
         self.markers = {}           # solid hash -> dict(rows, owners): flare markers, shared like the models
         self.sprites = Sprites(self)
 
@@ -193,7 +213,8 @@ class WorldGpu(object):
         frame = d.create_bind_group(layout=g_layout, entries=[dict(binding=0, resource=dict(buffer=self.globals_buf, offset=0, size=112))])
         pipes = dict((kind, self._pipeline(layout, module, "vs_main", module,
                                            {"opaque": "fs_opaque", "cutout": "fs_cutout"}.get(kind, "fs_blend"), kind)) for kind in KINDS)
-        return dict(info=info, pipes=pipes, t_layout=t_layout, samplers=samplers, buffers=buffers, constants=constants, frame=frame)
+        return dict(info=info, pipes=pipes, t_layout=t_layout, c_layout=c_layout, samplers=samplers, buffers=buffers, constants=constants, frame=frame,
+                    vs_data=np.zeros(info["vs_size"] * 4, np.float32))
 
     def _write_constants(self):
         """The values the game sets at run time, by constant name. Per-object matrices are worked out inside the shaders."""
@@ -216,6 +237,8 @@ class WorldGpu(object):
                     n = max(0, min(len(v), len(data) - start))
                     data[start:start + n] = v[:n]
                 self.device.queue.write_buffer(buf, 0, data.tobytes())
+                if stage == "vs":
+                    e["vs_data"] = data
 
     def _flat(self, name):
         """1x1 textures for what the game would bind there."""
@@ -278,7 +301,7 @@ class WorldGpu(object):
             total += len(raw)
         view = tex.create_view()
         group = dev.create_bind_group(layout=self.r.t_layout, entries=[dict(binding=0, resource=view), dict(binding=1, resource=self.r.sampler)])
-        return dict(group=group, view=view, usage=d["usage"], blend=d.get("blend", 0), owners=set(), nbytes=total)
+        return dict(group=group, view=view, usage=d["usage"], blend=d.get("blend", 0), scroll=d.get("scroll"), owners=set(), nbytes=total)
 
     def add(self, section):
         """Upload a decoded section. Sections that were waiting for something it brings are recorded again."""
@@ -320,8 +343,18 @@ class WorldGpu(object):
             if other.missing_solids & new_solids or other.missing_textures & new_textures:
                 other.bundles = None
         self.sections[n] = _Loaded(section)
+        if section.tex_anims:
+            self.tex_anims[n] = section.tex_anims
+            self._frames_changed()
+        if section.anim_nodes:
+            self.anim_nodes[n] = section.anim_nodes
+            self._anim_changed()
 
     def remove(self, number):
+        if self.tex_anims.pop(number, None) is not None:
+            self._frames_changed()
+        if self.anim_nodes.pop(number, None) is not None:
+            self._anim_changed()
         if self.sections.pop(number, None) is None:
             return
         for h in list(self.markers):
@@ -344,7 +377,7 @@ class WorldGpu(object):
                 del self.materials[key]
 
     def set_options(self, options):
-        rebuild = any(k in options and options[k] != self.options[k] for k in ("lod", "show_hidden"))
+        rebuild = any(k in options and options[k] != self.options[k] for k in ("lod", "show_hidden", "animations"))
         options = dict(options)
         reload = options.pop("reload", False)
         self.options.update(options)
@@ -362,14 +395,16 @@ class WorldGpu(object):
 
     # ------------------------------------------------------------------------------------- draw lists
     def _record(self, s):
-        trans, groups, missing = world_data.batches(s.data, self.meshes, self.options["lod"], self.options["show_hidden"])
+        trans, groups, missing, s.source = world_data.batches(s.data, self.meshes, self.options["lod"], self.options["show_hidden"], True)
+        s.moving, s.moving_version = [], -1
         s.missing_solids, s.missing_textures = missing, set()
         s.drawn = s.triangles = s.draws = s.nbytes = 0
+        s.live = ([], [])
         s.flares = Sprites.place(s.data, {h: m["rows"] for h, m in self.markers.items()})
         s.bundles = (None, None)
         if not groups:
             return
-        s.instances = self.device.create_buffer_with_data(data=trans.tobytes(), usage=self.wgpu.BufferUsage.VERTEX)
+        s.instances = self.device.create_buffer_with_data(data=trans.tobytes(), usage=self.wgpu.BufferUsage.VERTEX | self.wgpu.BufferUsage.COPY_DST)
         s.nbytes = trans.nbytes
         todo = dict((k, []) for k in KINDS)
         for h, first, count in groups:
@@ -381,6 +416,12 @@ class WorldGpu(object):
                     s.missing_textures.add(tex_hash)
                 kind = _kind(effect, t)
                 e = self.effects.get(effect)
+                if tex_hash in self.frame_slots or (t is not None and t.get("scroll")):
+                    if effect in ALPHA_IS_NOT_OPACITY and e is None:
+                        kind = "opaque"
+                    s.live[kind not in ("opaque", "cutout")].append((kind, mesh, i0, ni, first, count, effect, tex_hash, normal))
+                    s.triangles += ni // 3 * count
+                    continue
                 if e is not None:
                     if normal and normal not in self.textures and any(n.startswith("NORMALMAP") for _r, n, _k in e["samplers"]):
                         s.missing_textures.add(normal)
@@ -417,6 +458,118 @@ class WorldGpu(object):
             return enc.finish()
         s.bundles = (bundle(("opaque", "cutout")), bundle(("sky", "blend", "add", "subtract")))
 
+    # ------------------------------------------------------------------------------------- texture animation
+    def _frames_changed(self):
+        """The textures of every frame-swap pack: what uses them is drawn live from now on, so the draw lists are made again."""
+        self.frame_slots = {}
+        for n in sorted(self.tex_anims):
+            for a in self.tex_anims[n]:
+                for slot, key in enumerate(a.frames):
+                    self.frame_slots.setdefault(key, (a, slot))
+        for s in self.sections.values():
+            s.bundles = None
+
+    def live_count(self):
+        return sum(len(s.live[0]) + len(s.live[1]) for s in self.sections.values())
+
+    def _scroll_group(self, effect, key, scroll, t, e):
+        """The constants of a texture that scrolls: a copy of the effect's (or the plain shader's) with its own cvTextureOffset."""
+        values = texture_anim.scroll_at(scroll, t)
+        reg = None
+        if e is not None:
+            reg = e["info"]["vs"].get("cvTextureOffset")
+            if reg is None:
+                return e["constants"]
+        cache = self.scroll_buffers.get((effect, key))
+        usage = self.wgpu.BufferUsage.UNIFORM | self.wgpu.BufferUsage.COPY_DST
+        if cache is None:
+            if e is not None:
+                buf = self.device.create_buffer(size=16 * e["info"]["vs_size"], usage=usage)
+                ps = e["buffers"][1]
+                group = self.device.create_bind_group(layout=e["c_layout"], entries=[
+                    dict(binding=0, resource=dict(buffer=buf, offset=0, size=buf.size)), dict(binding=1, resource=dict(buffer=ps, offset=0, size=ps.size))])
+            else:
+                buf = self.device.create_buffer(size=128, usage=usage)
+                group = self.device.create_bind_group(layout=self.g_layout, entries=[dict(binding=0, resource=dict(buffer=buf, offset=0, size=128))])
+            cache = self.scroll_buffers[(effect, key)] = dict(buf=buf, group=group, frame=-1)
+        if cache["frame"] != self.frame_id:
+            if e is not None:
+                data = e["vs_data"].copy()
+                data[reg[0] * 4:reg[0] * 4 + 4] = values
+            else:
+                data = self.globals_data.copy()
+                data[28:32] = values
+            self.device.queue.write_buffer(cache["buf"], 0, data.tobytes())
+            cache["frame"] = self.frame_id
+        return cache["group"]
+
+    def _draw_live(self, rp, shown, which, t):
+        """The parts that scroll or swap frames, drawn with what the clock says (the draw lists only hold what stands still)."""
+        for s in shown:
+            if not s.live[which]:
+                continue
+            rp.set_vertex_buffer(1, s.instances)
+            for kind, mesh, i0, ni, first, count, effect, tex_hash, normal in s.live[which]:
+                slot = self.frame_slots.get(tex_hash)
+                shown_hash = slot[0].shown(slot[1], t) if slot is not None else tex_hash
+                if shown_hash not in self.textures:
+                    shown_hash = tex_hash
+                tex = self.textures.get(shown_hash)
+                scroll = (tex or {}).get("scroll") or (self.textures.get(tex_hash) or {}).get("scroll")
+                e = self.effects.get(effect)
+                if e is not None:
+                    pipe = e["pipes"][kind]
+                    groups = (e["frame"], self._material(effect, shown_hash, normal),
+                              e["constants"] if scroll is None else self._scroll_group(effect, shown_hash, scroll, t, e))
+                else:
+                    pipe = self.builtin[kind]
+                    groups = (self.g_group if scroll is None else self._scroll_group(-1, shown_hash, scroll, t, None),
+                              tex["group"] if tex else self.r.default_group[0], None)
+                rp.set_pipeline(pipe)
+                for slot_no, group in enumerate(groups):
+                    if group is not None:
+                        rp.set_bind_group(slot_no, group)
+                rp.set_vertex_buffer(0, mesh["vbuf"])
+                rp.set_index_buffer(mesh["ibuf"], "uint32")
+                rp.draw_indexed(ni, count, i0, 0, first)
+
+    # ------------------------------------------------------------------------------------- motion
+    def _anim_changed(self):
+        nodes = [n for number in sorted(self.anim_nodes) for n in self.anim_nodes[number]]
+        self.anim_bank = world_anim.WorldAnimBank(nodes)
+        self.anim_version += 1
+
+    def _bind_anim(self, s):
+        """Which instances of a section move: the ones whose scenery guid a world_anim node names (the nodes are in other sections)."""
+        if s.moving_version == self.anim_version:
+            return
+        s.moving_version = self.anim_version
+        s.moving, s.lo, s.hi = [], s.data.lo, s.data.hi
+        if s.source is None or not len(s.source) or not self.options["animations"] or not self.anim_bank.by_guid:
+            return
+        guids = s.data.guids[s.source]
+        lo, hi = s.data.lo, s.data.hi
+        for row in np.flatnonzero(np.isin(guids, np.array(list(self.anim_bank.by_guid), np.uint32))):
+            node = self.anim_bank.by_guid[int(guids[row])]
+            rows = node.rows()
+            if rows is None:
+                continue
+            s.moving.append((int(row), node))
+            at = rows[:, [3, 7, 11]]
+            lo, hi = np.minimum(lo, at.min(axis=0) - MOTION_MARGIN), np.maximum(hi, at.max(axis=0) + MOTION_MARGIN)
+        s.lo, s.hi = lo, hi
+
+    def _animate(self, shown):
+        """The transforms of the moving instances at this time: a few rows of an instance buffer, the draw lists stay as they are."""
+        if not self.options["animations"]:
+            return
+        for s in shown:
+            for row, node in s.moving:
+                self.device.queue.write_buffer(s.instances, row * 48, np.ascontiguousarray(node.row_at(self.clock), np.float32).tobytes())
+
+    def moving_count(self):
+        return sum(len(s.moving) for s in self.sections.values())
+
     # ------------------------------------------------------------------------------------- frame
     def render(self, cam, w, h):
         from .gpu import view_proj
@@ -426,22 +579,27 @@ class WorldGpu(object):
         (_sz, color, depth, row, buf) = r.target
         eye = cam.basis()[0]
         m = view_proj(cam, w, h, near=max(0.3, cam.dist * 0.01), far=30000.0)
-        g = np.zeros(28, np.float32)
+        self.frame_id += 1
+        self.clock = time.time() - self.started
+        g = np.zeros(32, np.float32)
         g[:16] = np.ascontiguousarray(m.T, np.float32).reshape(-1)
         g[16:19] = eye
         g[20:23] = [c / 255.0 for c in SKY]
         g[23] = 1.0 if o["fog"] else 0.0
         g[24], g[25], g[26] = o["power"], o["brightness"], 1.0 / max(o["fog_distance"], 1.0)
         g[27] = 0.0 if o.get("untextured") else 1.0
+        self.globals_data = g
         d.queue.write_buffer(self.globals_buf, 0, g.tobytes())
         shown = []
         for n in sorted(self.sections):
             s = self.sections[n]
             if s.bundles is None:
                 self._record(s)
-            if s.drawn and _in_view(m, s.data.lo, s.data.hi):
+            self._bind_anim(s)
+            if s.drawn and _in_view(m, s.lo, s.hi):
                 shown.append(s)
         self.visible_sections = len(shown)
+        self._animate(shown)
         enc = d.create_command_encoder()
         rp = enc.begin_render_pass(
             color_attachments=[dict(view=color.create_view(), clear_value=tuple(c / 255.0 for c in SKY) + (1.0,), load_op="clear", store_op="store")],
@@ -450,6 +608,7 @@ class WorldGpu(object):
             bundles = [s.bundles[i] for s in shown if s.bundles[i] is not None]
             if bundles:
                 rp.execute_bundles(bundles)
+            self._draw_live(rp, shown, i, self.clock if o["texture_anim"] else 0.0)
         self.sprites.draw(rp, cam, m, [s for s in self.sections.values() if s.bundles is not None])
         rp.end()
         enc.copy_texture_to_buffer(dict(texture=color, mip_level=0, origin=(0, 0, 0)), dict(buffer=buf, offset=0, bytes_per_row=row, rows_per_image=h), (w, h, 1))

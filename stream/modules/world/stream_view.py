@@ -140,9 +140,10 @@ class StreamView(ttk.Frame):
         ttk.Checkbutton(opts, text="Hidden objects", variable=self.hidden_on, command=self.send_options).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(opts, text="Rebuild shaders", command=lambda: self.prepare_shaders(force=True)).pack(side=tk.LEFT, padx=8)
         self.flares_on, self.emitters_on, self.lights_on = tk.BooleanVar(value=True), tk.BooleanVar(value=True), tk.BooleanVar(value=False)
+        self.motion_on, self.texture_anim_on = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
         layers = ttk.Frame(self)
         layers.pack(fill=tk.X)
-        for label, var in (("Flares", self.flares_on), ("Emitters", self.emitters_on), ("Light packs", self.lights_on)):
+        for label, var in (("Flares", self.flares_on), ("Emitters", self.emitters_on), ("Light packs", self.lights_on), ("Moving objects", self.motion_on), ("Texture animation", self.texture_anim_on)):
             ttk.Checkbutton(layers, text=label, variable=var, command=self.send_options).pack(side=tk.LEFT, padx=(0, 10))
         self.status = WrapLabel(self, text="Pick a stream file above.")
         self.status.pack(fill=tk.X)
@@ -210,7 +211,7 @@ class StreamView(ttk.Frame):
             o = dict(lod="ABC".index(self.lod_var.get()), show_hidden=bool(self.hidden_on.get()), power=float(self.power_var.get()),
                      brightness=float(self.bright_var.get()), fog=bool(self.fog_on.get()), fog_distance=float(self.fog_var.get()),
                      reflection=float(self.reflect_var.get()), shaders=self.shaders, flares=bool(self.flares_on.get()),
-                     emitters=bool(self.emitters_on.get()), lights=bool(self.lights_on.get()))
+                     emitters=bool(self.emitters_on.get()), lights=bool(self.lights_on.get()), animations=bool(self.motion_on.get()), texture_anim=bool(self.texture_anim_on.get()))
         except (tk.TclError, ValueError):
             return
         self.engine.world_options(o, self.view.owner)
@@ -294,8 +295,9 @@ class StreamView(ttk.Frame):
             state = eng.world_states.get(self.view.owner)
             if state is not None:
                 self._take(state)
-                if not self.view._drag and ((self.emitters_on.get() and state.get("emitters")) or self.flares_on.get()):
-                    self.view.redraw()                          # particles and blinking flares move
+                if not self.view._drag and ((self.emitters_on.get() and state.get("emitters")) or self.flares_on.get() or
+                                            (self.motion_on.get() and state.get("moving")) or (self.texture_anim_on.get() and state.get("live"))):
+                    self.view.redraw()                          # particles, blinking flares and moving objects
         finally:
             self.host.later(50, self._tick)
 
@@ -325,7 +327,8 @@ class StreamView(ttk.Frame):
             text += " - %d failed, first: section %s: %s" % (len(state["failed"]), n, why)
         if state["notes"]:
             text += " - %s" % state["notes"][0]
-        text += " - %d emitters, %d lights" % (state.get("emitters", 0), state.get("lights", 0))
+        text += " - %d emitters, %d lights, %d moving objects, %d animated texture parts" % (state.get("emitters", 0), state.get("lights", 0),
+                                                                                          state.get("moving", 0), state.get("live", 0))
         if state.get("effect_note"):
             text += " - " + state["effect_note"]
         text += " - " + self.shader_text

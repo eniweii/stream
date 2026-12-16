@@ -1,4 +1,5 @@
 import _paths  # noqa: F401
+import json
 import os
 import pathlib
 import sys
@@ -13,7 +14,7 @@ import numpy as np  # noqa: E402
 
 import world_fixture as fx  # noqa: E402
 from common.gfx import engine, software, world_data  # noqa: E402
-from common.tracks import streaming  # noqa: E402
+from common.tracks import streaming, texture_anim, world_anim  # noqa: E402
 
 try:
     from common.gfx import gpu
@@ -237,6 +238,220 @@ class StreamedInTheEngine(unittest.TestCase):
         world.remove(101)
         self.assertEqual(world.markers, {})
         tmp.cleanup()
+
+
+
+class WorldMotion(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.region, self.stream = fx.build(self.tmp.name, motion=True)
+        self.plan = streaming.StreamPlan(self.region)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _section(self, number):
+        with open(self.stream, "rb") as f:
+            return streaming.read_section(f, self.plan.table[number])
+
+    def test_nodes_clips_and_lookup(self):
+        data = self._section(2400)
+        s = world_data.decode(2400, data)
+        self.assertEqual([hex(n.scenery_guid) for n in s.anim_nodes], ["0xa11", "0xa12"])
+        bank = world_anim.WorldAnimBank(s.anim_nodes)
+        spin, clip = bank.by_guid[0xA11], bank.by_guid[0xA12]
+        self.assertEqual(len(spin.rows()), 120)                                     # 90 degrees per second: 4 s of 30 frames
+        self.assertEqual(spin.row_at(0.0)[[3, 7, 11]].tolist(), [10.0, 5.0, 0.0])   # spins in place: the position stays
+        quarter = spin.row_at(1.0)                                                  # a quarter turn about Z: row 0 of the matrix is (0, 1, 0)
+        self.assertEqual([round(float(v), 3) for v in (quarter[0], quarter[4], quarter[8])], [0.0, 1.0, 0.0])
+        self.assertEqual(spin.row_at(4.0).tolist(), spin.row_at(0.0).tolist())      # the clip loops
+        self.assertEqual(clip.row_at(1.5 / 30)[3], 15.0)                            # linear between authored frames
+        self.assertEqual(clip.row_at(2.0 / 30)[3], 20.0)
+        self.assertEqual(clip.row_at(2.5 / 30)[3], 20.0)                            # the last frame is held until the loop restarts
+
+    def test_a_swing_stays_inside_its_angle_and_pauses(self):
+        node = world_anim.WorldAnimNode()
+        node.rotation_speed, node.initial_angle, node.time_scale = [0, 0, 60], 30, 16
+        rows = node.rows()
+        self.assertEqual(len(rows), 100)                                            # 4 quarters of pi / 4 s and two holds of 0.1 s
+        sines = rows[:, 4]                                                          # sin of the angle about Z
+        self.assertAlmostEqual(float(sines.max()), 0.5, delta=0.01)
+        self.assertAlmostEqual(float(sines.min()), -0.5, delta=0.01)
+        held = int(np.argmax(sines))
+        self.assertEqual(sines[held], sines[held + 1])                              # the hold at the end of the swing
+
+    def test_library_motion_is_borrowed(self):
+        lib, user = world_anim.WorldAnimNode(), world_anim.WorldAnimNode()
+        lib.key, lib.is_library_anim, lib.rotation_speed, lib.initial_angle = 0x77, True, [0, 45, 0], 10
+        user.use_library_anim, user.solid_keys = True, (0x77, 0, 0)
+        world_anim.WorldAnimBank([lib, user])
+        self.assertEqual((user.rotation_speed, user.initial_angle), ([0, 45, 0], 10))
+
+    def test_batches_tell_which_instance_a_row_is(self):
+        s = world_data.decode(102, self._section(102), {0xA2})
+        trans, groups, _missing, source = world_data.batches(s, {0xA2}, show_hidden=True, with_source=True)
+        self.assertEqual(len(source), 2)
+        self.assertEqual(s.guids[source].tolist().count(0xA11), 1)
+        self.assertEqual(trans[s.guids[source].tolist().index(0xA11), 3], 10.0)
+
+
+@unittest.skipUnless(HAVE_GPU, "needs wgpu and a graphics device (software Vulkan / GL will do)")
+class MotionInTheEngine(unittest.TestCase):
+    def test_a_moving_object_moves_without_the_camera(self):
+        tmp = tempfile.TemporaryDirectory()
+        region, stream = fx.build(tmp.name, motion=True)
+        eng = engine.Engine("gpu")
+        try:
+            eng.wait_ready()
+            cam = software.Camera()
+            cam.target, cam.dist, cam.pitch, cam.yaw = np.array([10.0, 0.0, 3.0]), 30.0, 0.5, -1.57
+            eng.world_open(region, stream, owner=6)
+            eng.world_focus(0, 0, 1, owner=6)
+            end = time.time() + 30
+            while time.time() < end:
+                eng.poll(6)
+                s = eng.world_states.get(6)
+                if s and s.get("zone") == 101 and not s["pending"] and s.get("moving"):
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("not loaded: %r %r" % (eng.world_states.get(6), eng.errors))
+            self.assertEqual(s["moving"], 1)
+
+            def picture():
+                eng.request(cam, 240, 160, owner=6)
+                return np.asarray(eng.wait_frame(owner=6)).copy()
+            first = picture()
+            time.sleep(0.5)
+            second = picture()                                                     # the same camera, half a second later
+            self.assertGreater(int((first != second).any(axis=2).sum()), 50)
+            eng.world_options(dict(animations=False), owner=6)
+            time.sleep(0.1)
+            held = picture()
+            time.sleep(0.5)
+            self.assertTrue((held == picture()).all())                             # switched off: it stands still
+            self.assertFalse(eng.errors, eng.errors)
+        finally:
+            eng.close()
+            tmp.cleanup()
+
+
+class TextureMotion(unittest.TestCase):
+    def test_scroll_rules(self):
+        t = texture_anim.scroll_of(type("T", (), dict(scroll_type=1, scroll_s=4096, scroll_t=-2048, scroll_step=0, offset_s=0, offset_t=0, scale_s=0, scale_t=0)))
+        self.assertEqual(texture_anim.scroll_at(t, 0.5)[:2], (0.5, -0.25))
+        self.assertEqual(texture_anim.scroll_at(t, 1.25)[:2], (0.25, -0.625))
+        self.assertEqual(texture_anim.scroll_at(t, 3.0)[:2], (0.0, -0.5))          # only the fraction, the sign stays (C's)
+        snap = texture_anim.scroll_of(type("T", (), dict(scroll_type=2, scroll_s=2048, scroll_t=0, scroll_step=64, offset_s=0, offset_t=0, scale_s=0, scale_t=0)))
+        self.assertEqual(texture_anim.scroll_at(snap, 0.3)[0], 0.5)                # one whole step of 0.25 s: half a texture
+        self.assertEqual(texture_anim.scroll_at(snap, 0.6)[0], 0.0)                # two steps: a whole texture
+        fixed = texture_anim.scroll_of(type("T", (), dict(scroll_type=3, scroll_s=0, scroll_t=0, scroll_step=0, offset_s=512, offset_t=-256, scale_s=512, scale_t=128)))
+        self.assertEqual(texture_anim.scroll_at(fixed, 99.0), (-0.5, 0.25, 2.0, 0.5))
+        still = type("T", (), dict(scroll_type=1, scroll_s=0, scroll_t=0, scroll_step=0, offset_s=0, offset_t=0, scale_s=0, scale_t=0))
+        self.assertIsNone(texture_anim.scroll_of(still))
+
+    def test_headers_and_frame_packs_are_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            region, stream = fx.build(tmp, texture="swap")
+            plan = streaming.StreamPlan(region)
+            with open(stream, "rb") as f:
+                y = world_data.decode(2500, streaming.read_section(f, plan.table[2500]))
+            self.assertEqual(len(y.tex_anims), 1)
+            a = y.tex_anims[0]
+            self.assertEqual((a.name, a.key, a.fps, a.frames), ("ANIM", 0xA9, 4, [0x7E57, 0x7E58]))
+            self.assertEqual((a.shown(0, 0.0), a.shown(0, 0.3), a.shown(1, 0.3), a.shown(0, 0.5)), (0x7E57, 0x7E58, 0x7E57, 0x7E57))
+        with tempfile.TemporaryDirectory() as tmp:
+            region, stream = fx.build(tmp, texture="scroll")
+            plan = streaming.StreamPlan(region)
+            with open(stream, "rb") as f:
+                y = world_data.decode(2500, streaming.read_section(f, plan.table[2500]))
+            self.assertEqual(y.textures[0x7E57]["scroll"]["kind"], 1)
+            self.assertAlmostEqual(y.textures[0x7E57]["scroll"]["speed"][0], 1000 / 4096.0)
+
+
+@unittest.skipUnless(HAVE_GPU, "needs wgpu and a graphics device (software Vulkan / GL will do)")
+class TexturesMoveInTheEngine(unittest.TestCase):
+    def _pictures(self, texture, effect=0, **options):
+        tmp = tempfile.TemporaryDirectory()
+        region, stream = fx.build(tmp.name, texture=texture, effect=effect)
+        if effect:
+            options["shaders"] = self._fake_effect(tmp.name, effect)
+        eng = engine.Engine("gpu")
+        try:
+            eng.wait_ready()
+            cam = software.Camera()
+            cam.target, cam.dist, cam.pitch, cam.yaw = np.array([10.0, 0.0, 3.0]), 30.0, 0.5, -1.57
+            eng.world_open(region, stream, owner=7)
+            eng.world_focus(0, 0, 1, owner=7)
+            end = time.time() + 30
+            while time.time() < end:
+                eng.poll(7)
+                s = eng.world_states.get(7)
+                if s and s.get("zone") == 101 and not s["pending"] and s.get("live"):
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("not loaded: %r %r" % (eng.world_states.get(7), eng.errors))
+            if options:
+                eng.world_options(options, owner=7)
+                time.sleep(0.1)
+            seen = []
+            for _ in range(8):
+                eng.request(cam, 240, 160, owner=7)
+                seen.append(np.asarray(eng.wait_frame(owner=7)).tobytes())
+                time.sleep(0.12)
+            self.assertFalse(eng.errors, eng.errors)
+            return len(set(seen))
+        finally:
+            eng.close()
+            tmp.cleanup()
+
+    @staticmethod
+    def _fake_effect(folder, number):
+        """A game-shaped effect (globals, textures, vertex and pixel constants) whose vertex shader adds cvTextureOffset to the uv."""
+        os.makedirs(folder + "/shaders")
+        with open(folder + "/shaders/fake.wgsl", "w") as f:
+            f.write("""
+struct Globals { view_proj : mat4x4<f32>, eye : vec4<f32>, fog_colour : vec4<f32>, params : vec4<f32> };
+struct VsC { cvTextureOffset : vec4<f32> };
+struct PsC { tint : vec4<f32> };
+@group(0) @binding(0) var<uniform> g : Globals;
+@group(1) @binding(0) var samp : sampler;
+@group(1) @binding(1) var tex : texture_2d<f32>;
+@group(2) @binding(0) var<uniform> vc : VsC;
+@group(2) @binding(1) var<uniform> pc : PsC;
+struct VOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> };
+@vertex
+fn vs_main(@location(0) p : vec3<f32>, @location(2) uv : vec2<f32>, @location(5) c0 : vec4<f32>, @location(6) c1 : vec4<f32>,
+           @location(7) c2 : vec4<f32>) -> VOut {
+    let h = vec4<f32>(p, 1.0);
+    var o : VOut;
+    o.pos = g.view_proj * vec4<f32>(dot(h, c0), dot(h, c1), dot(h, c2), 1.0);
+    o.uv = uv + vc.cvTextureOffset.xy;
+    return o;
+}
+@fragment fn fs_opaque(i : VOut) -> @location(0) vec4<f32> { return textureSample(tex, samp, i.uv) * pc.tint; }
+@fragment fn fs_cutout(i : VOut) -> @location(0) vec4<f32> { return textureSample(tex, samp, i.uv) * pc.tint; }
+@fragment fn fs_blend(i : VOut) -> @location(0) vec4<f32> { return textureSample(tex, samp, i.uv) * pc.tint; }
+""")
+        index = {"effects": {str(number): dict(name="fake", file="fake.wgsl", samplers={"0": ["DIFFUSEMAP_TEXTURE", "2d"]}, vs_size=1, ps_size=1,
+                                               vs={"cvTextureOffset": [0, 1]}, ps={"tint": [0, 1]}, defaults={"tint": [1, 1, 1, 1]})}}
+        with open(folder + "/shaders/index.json", "w") as f:
+            json.dump(index, f)
+        return folder + "/shaders"
+
+    def test_scrolling_through_a_game_effect(self):
+        self.assertGreaterEqual(self._pictures("scroll", effect=1), 4)              # cvTextureOffset gets the offset
+        self.assertEqual(self._pictures("scroll", effect=1, texture_anim=False), 1)
+        self.assertGreaterEqual(self._pictures("swap", effect=1), 2)
+
+    def test_scrolling(self):
+        self.assertGreaterEqual(self._pictures("scroll"), 4)
+        self.assertEqual(self._pictures("scroll", texture_anim=False), 1)
+
+    def test_frame_swap(self):
+        self.assertGreaterEqual(self._pictures("swap"), 2)
+        self.assertEqual(self._pictures("swap", texture_anim=False), 1)
 
 
 if __name__ == "__main__":

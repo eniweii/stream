@@ -54,6 +54,7 @@ class Texture(object):
         self.usage = self.blend = 0
         self.offset = self.size = self.palette_offset = self.palette_size = 0
         self.scroll_type = self.scroll_step = self.scroll_s = self.scroll_t = self.offset_s = self.offset_t = 0
+        self.scale_s = self.scale_t = 0         # type 3 (fixed): 256 is 1.0
         self.problem = ""
         self.data = None
         self.palette = None
@@ -86,6 +87,7 @@ def header8(b, h):
     t.usage, t.blend = b[h + 0x39], struct.unpack_from("<b", b, h + 0x3A)[0]
     t.scroll_type = b[h + 0x36]
     t.scroll_step, t.scroll_s, t.scroll_t, t.offset_s, t.offset_t = i16(0x3C), i16(0x3E), i16(0x40), i16(0x42), i16(0x44)
+    t.scale_s, t.scale_t = i16(0x46), i16(0x48)
     return t
 
 
