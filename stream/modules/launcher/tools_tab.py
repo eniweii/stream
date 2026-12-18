@@ -115,6 +115,8 @@ class ToolsTab(Tab):
         main.add(left, weight=0)
         main.add(right, weight=1)
         main.pack(fill=tk.BOTH, expand=True)
+        left.lift()             # the panes are older than the split window, which would cover them
+        right.lift()
         self._fill_tree()
         self.host.later(80, self._pump)
         return root

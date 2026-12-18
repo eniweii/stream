@@ -11,5 +11,8 @@ for _p in (_root, _root / "stream" / "modules" / "launcher"):
         _sys.path.insert(0, str(_p))
 
 if __name__ == "__main__":
+    import requirements_check
+    if not requirements_check.check():
+        _sys.exit(1)
     import stream_app
     stream_app.run()

@@ -18,8 +18,11 @@ from ..tracks import texture_anim, world_anim
 
 VERTEX = np.dtype([('pos', '<f4', 3), ('normal', '<f4', 3), ('uv', '<f4', 2), ('color', '<u4'), ('tangent', '<f4', 4)])
 BC_FORMATS = {34: (8, "bc1-rgba-unorm"), 36: (16, "bc2-rgba-unorm"), 38: (16, "bc3-rgba-unorm")}
-# instances the game's main view does not draw: exclude_main_view, exclude_disable_rendering, exclude_group_disable, low_platform_only
-HIDDEN_FLAGS = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 18)
+# instances the game's main view does not draw: exclude_main_view, exclude_group_disable, low_platform_only. Not
+# exclude_disable_rendering (bit 3) hides only what a scenery group gates (barriers): signs and other movers carry the bit too,
+# are in no group and are drawn in the game.
+HIDDEN_FLAGS = (1 << 1) | (1 << 4) | (1 << 18)
+GATED_FLAG = 1 << 3
 
 
 class Section(object):
@@ -34,6 +37,10 @@ class Section(object):
         self.transforms = np.zeros((0, 12), np.float32)
         self.flags = np.zeros(0, np.uint32)
         self.guids = np.zeros(0, np.uint32)         # scenery guid of every instance: what the world_anim nodes are matched by
+        self.ids = np.zeros((0, 2), np.int32)       # scenery section and instance number of every instance: what override groups name
+        self.details = []           # per SceneryInfo (name, radius, hierarchy hash)
+        self.gated = np.zeros(0, bool)              # per instance: named by a scenery group, set by gate()
+        self.solid_names = {}       # solid hash -> name, of the solids decoded here
         self.tex_anims = []         # TextureAnimPacks (frame swap) this section holds
         self.anim_nodes = []        # world_anim rt_nodes this section holds (the library and the planes are in sections 2400 and 2600)
         self.lo = self.hi = None    # bounds of the instances
@@ -121,6 +128,7 @@ def decode(number, data, have_solids=(), have_textures=()):
                 continue
             if m is not None:
                 s.meshes[solid.hash] = m
+                s.solid_names[solid.hash] = solid.name
     for pack in tpk.find(data):
         for t in pack.textures():
             s.texture_hashes.add(t.key)
@@ -133,6 +141,7 @@ def decode(number, data, have_solids=(), have_textures=()):
                 continue
             if d is not None:
                 d["scroll"] = texture_anim.scroll_of(t)      # None when it does not move
+                d["name"] = t.name
                 s.textures[t.key] = d
     try:
         s.markers = effect_reader.markers(data)
@@ -146,10 +155,11 @@ def decode(number, data, have_solids=(), have_textures=()):
         s.anim_nodes = world_anim.read_nodes(data)
     except (ValueError, IndexError, struct.error) as exc:
         s.notes.append("world_anim: %s" % exc)
-    keys, index, trans, flags, guids, lo, hi = [], [], [], [], [], [], []
+    keys, index, trans, flags, guids, lo, hi, ids = [], [], [], [], [], [], [], []
     for sec in scen.sections.values():
         base = len(keys)
         keys += [list(i.solid_keys)[:4] for i in sec.infos]
+        s.details += [(i.name, i.radius, i.hierarchy_hash) for i in sec.infos]
         for inst in sec.instances:
             if not 0 <= inst.info_index < len(sec.infos):
                 continue
@@ -158,6 +168,7 @@ def decode(number, data, have_solids=(), have_textures=()):
             index.append(base + inst.info_index)
             flags.append(inst.flags)
             guids.append(inst.scenery_guid)
+            ids.append((sec.section_number, inst.instance_number))
             lo.append(inst.bbox_min)
             hi.append(inst.bbox_max)
     if trans:
@@ -166,9 +177,27 @@ def decode(number, data, have_solids=(), have_textures=()):
         s.transforms = np.array(trans, np.float32)
         s.flags = np.array(flags, np.uint32)
         s.guids = np.array(guids, np.uint32)
+        s.ids = np.array(ids, np.int32)
         s.lo = np.min(np.array(lo, np.float32), axis=0)
         s.hi = np.max(np.array(hi, np.float32), axis=0)
     return s
+
+
+def gate(section, group_names):
+    """Mark the instances an override group of the region file names. group_names: {(scenery section, instance): [...]}."""
+    if not group_names or not len(section.ids):
+        section.gated = np.zeros(len(section.ids), bool)
+        return
+    named = np.fromiter(((a << 32) | b for a, b in group_names), np.int64, len(group_names))
+    section.gated = np.isin((section.ids[:, 0].astype(np.int64) << 32) | section.ids[:, 1], named)
+
+
+def hidden_bits(section):
+    """Per instance, the flag bits that keep it out of the main view (0 = drawn)."""
+    bits = section.flags & HIDDEN_FLAGS
+    if len(section.gated) == len(bits):
+        bits = bits | np.where(section.gated, section.flags & GATED_FLAG, 0).astype(bits.dtype)
+    return bits
 
 
 def batches(section, available, lod=0, show_hidden=False, with_source=False):
@@ -188,7 +217,7 @@ def batches(section, available, lod=0, show_hidden=False, with_source=False):
     hashes = np.array(per_info, np.uint32)[section.info_index]
     keep = hashes != 0
     if not show_hidden:
-        keep &= (section.flags & HIDDEN_FLAGS) == 0
+        keep &= hidden_bits(section) == 0
     hashes, trans, source = hashes[keep], section.transforms[keep], np.flatnonzero(keep)
     order_ = np.argsort(hashes, kind="stable")
     hashes, trans, source = hashes[order_], trans[order_], source[order_]

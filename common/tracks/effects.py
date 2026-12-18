@@ -78,6 +78,11 @@ def lights(data):
             pos = struct.unpack_from('<3f', data, q + 0x10)
             size_, = struct.unpack_from('<f', data, q + 0x1C)
             intensity, far_start, far_end = struct.unpack_from('<3f', data, q + 0x2C)
-            out.append(dict(position=pos, colour=bytes(data[q + 0x0C:q + 0x10]), size=size_, intensity=intensity, far_start=far_start,
+            name_hash, = struct.unpack_from('<I', data, q)
+            exclude_hash, = struct.unpack_from('<I', data, q + 0x08)
+            falloff, section = struct.unpack_from('<fh', data, q + 0x38)
+            out.append(dict(name_hash=name_hash, type=data[q + 0x04], exclude_hash=exclude_hash,
+                            direction=struct.unpack_from('<3f', data, q + 0x20), falloff=falloff, section=section,
+                            position=pos, colour=bytes(data[q + 0x0C:q + 0x10]), size=size_, intensity=intensity, far_start=far_start,
                             far_end=far_end, name=data[q + 0x3E:q + 0x60].split(b'\0', 1)[0].decode('latin-1')))
     return out

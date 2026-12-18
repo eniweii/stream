@@ -102,7 +102,7 @@ class Sprites(object):
         pos, types, tints, dirs = [], [], [], []
         if len(section.info_index):
             keys = section.info_keys[:, lod_slot][section.info_index]
-            shown = (section.flags & world_data.HIDDEN_FLAGS) == 0
+            shown = world_data.hidden_bits(section) == 0
             for i in np.nonzero(shown)[0]:
                 rows = markers.get(int(keys[i]))
                 if not rows:
@@ -196,6 +196,10 @@ class Sprites(object):
         out.append((DOT, True, pos, np.full(n, 0.6), colour, uv, zero))
         reach = np.array([max(r["far_end"], 0.1) for r in rows])          # the outline of a sphere of far_end
         out.append((RING, False, pos, reach, colour * (1.0, 1.0, 1.0, 0.45), uv, zero))
+        chosen = self.world.selected
+        if chosen and chosen[0] == "light" and chosen[1] in self.world.sections:     # a white ring round the clicked one
+            mark = self.world.sections[chosen[1]].data.lights[chosen[2]]["position"]
+            out.append((RING, True, np.array([mark], float), np.array([1.2]), np.ones((1, 4)), uv[:1], zero[:1]))
 
     # ------------------------------------------------------------------------------------- frame
     def animated(self):

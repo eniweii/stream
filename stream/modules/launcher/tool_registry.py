@@ -30,6 +30,7 @@ COMPONENTS = [
         ("dump_stacked", "sections/dump_stacked.py", "cli", ""),
         ("dump_sections (streaming table)", "world/dump_sections.py", "cli", ""),
         ("dump_effects (flares, emitters, lights)", "world/dump_effects.py", "cli", ""),
+        ("dump_sky (sky textures and vault fields)", "world/dump_sky.py", "cli", "{folder}"),
     ]),
     ("roads", "Roads", "CARP road network", [
         ("export_road_network", "roads/export_road_network.py", "cli", ""),

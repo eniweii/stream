@@ -45,8 +45,11 @@ class Viewport(ttk.Frame):
             ttk.Radiobutton(bar, text=text, value=val, variable=self.mode, command=self.redraw).pack(side=tk.LEFT, padx=2)
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
         self.shading = tk.StringVar(value="smooth")
+        self.shading_buttons = []
         for text, val in (("Smooth", "smooth"), ("Flat", "flat")):
-            ttk.Radiobutton(bar, text=text, value=val, variable=self.shading, command=self.redraw).pack(side=tk.LEFT, padx=2)
+            b = ttk.Radiobutton(bar, text=text, value=val, variable=self.shading, command=self.redraw)
+            b.pack(side=tk.LEFT, padx=2)
+            self.shading_buttons.append(b)
         ttk.Button(bar, text="Frame", command=self.frame).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(bar, text="Reset view", command=self.reset).pack(side=tk.LEFT, padx=2)
         ttk.Button(bar, text="Save PNG...", command=self.save_png).pack(side=tk.LEFT)

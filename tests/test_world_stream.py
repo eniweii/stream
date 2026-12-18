@@ -1,10 +1,12 @@
 import _paths  # noqa: F401
 import json
 import os
+import struct
 import pathlib
 import sys
 import tempfile
 import time
+import types
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -239,6 +241,155 @@ class StreamedInTheEngine(unittest.TestCase):
         self.assertEqual(world.markers, {})
         tmp.cleanup()
 
+
+
+class PickAndViewModes(unittest.TestCase):
+    def test_click_wire_and_solid(self):
+        tmp = tempfile.TemporaryDirectory()
+        region, stream = fx.build(tmp.name, motion=True)
+        eng = engine.Engine("gpu")
+        try:
+            eng.wait_ready()
+            cam = software.Camera()
+            cam.target, cam.dist, cam.pitch, cam.yaw = np.array([0.0, 0.0, 0.0]), 45.0, 0.7, -1.57
+            eng.world_open(region, stream, owner=9)
+            eng.world_focus(0, 0, 1, owner=9)
+
+            def until(cond):
+                end = time.time() + 30
+                while time.time() < end:
+                    eng.poll(9)
+                    s = eng.world_states.get(9)
+                    if s and cond(s):
+                        return s
+                    time.sleep(0.01)
+                self.fail("not reached: %r %r" % (eng.world_states.get(9), eng.errors))
+            until(lambda s: s.get("zone") == 101 and not s["pending"])
+
+            def picture(mode):
+                eng.request(cam, 300, 200, mode=mode, owner=9)
+                return np.asarray(eng.wait_frame(owner=9)).copy()
+            textured, solid, wire = picture("textured"), picture("flat"), picture("wire")
+            sky = lambda img: int((img == (110, 130, 160)).all(axis=2).sum())
+            self.assertGreater(int((textured != solid).any(axis=2).sum()), 500)
+            self.assertGreater(sky(wire), sky(solid) + 500)
+            eng.world_pick(cam, 300, 200, 150, 100, owner=9)          # the middle of the picture: the ground
+            props = dict(until(lambda s: s.get("picked"))["picked"][1])
+            self.assertEqual((props["Section"], props["Instance"], props["Hidden"]), ("101", "0", "no"))
+            eng.world_pick(cam, 300, 200, 2, 2, owner=9)              # the sky: nothing
+            until(lambda s: s.get("picked") and s["picked"][0] == 2 and s["picked"][1] is None)
+            eng.world_pick(cam, 300, 200, 150, 100, owner=9)
+            until(lambda s: s["picked"][0] == 3 and s["picked"][1])
+            eng.world_pick(cam, 300, 200, 150, 100, owner=9)          # the same object again: unselected
+            until(lambda s: s["picked"][0] == 4 and s["picked"][1] is None)
+            self.assertFalse(eng.errors, eng.errors)
+        finally:
+            eng.close()
+            tmp.cleanup()
+
+
+class EnvironmentTextures(unittest.TestCase):
+    def test_scan_finds_the_sky_and_the_window_reflection(self):
+        from common.gfx import world_env
+        with tempfile.TemporaryDirectory() as tmp:
+            top = pathlib.Path(tmp) / "GLOBAL"
+            top.mkdir()
+            (top / "SOMETHING.BIN").write_bytes(fx.texture_pack(0x51, "SKY_TEST"))
+            (top / "junk.bin").write_bytes(bytes(100))
+            head = bytearray(128)
+            head[:4] = b"DDS "
+            struct.pack_into("<II", head, 12, 4, 4)
+            head[84:88] = b"DXT1"
+            struct.pack_into("<I", head, 112, 0x200)
+            (top / "WindowReflection.dds").write_bytes(bytes(head) + bytes(8 * 6))
+            found = world_env.scan(tmp)
+            self.assertEqual(sorted(found), ["SKY_TEST", "WINDOWREFLECTION"])
+            self.assertEqual(found["SKY_TEST"][0], 0x51)
+            self.assertEqual(len(found["WINDOWREFLECTION"][1]["faces"]), 6)
+
+
+class GroupGating(unittest.TestCase):
+    def test_disable_rendering_hides_only_what_a_group_gates(self):
+        from common.gfx import world_data
+        s = world_data.Section.__new__(world_data.Section)
+        s.flags = np.array([8, 8, 2, 0], np.uint32)
+        s.ids = np.array([(7, 0), (7, 1), (7, 2), (7, 3)], np.int32)
+        world_data.gate(s, {(7, 1): [], (7, 3): []})
+        self.assertEqual(world_data.hidden_bits(s).tolist(), [0, 8, 2, 0])
+
+
+class LightProperties(unittest.TestCase):
+    def test_a_light_under_the_pointer_is_picked_and_described(self):
+        from common.gfx import world_pick
+        from common.tracks import effects
+        light = effects.lights(fx.light_pack(0, [((0.0, 0.0, 0.0), (255, 0, 0), 2.0, 9.0)]))[0]
+        gpu = types.SimpleNamespace(options=dict(lights=True),
+                                    sections={5: types.SimpleNamespace(data=types.SimpleNamespace(lights=[light]))})
+        origin, ahead = np.array([0.0, -10.0, 0.0]), np.array([0.0, 1.0, 0.0])
+        self.assertEqual(world_pick._light_under(gpu, origin, ahead, np.inf), ("light", 5, 0))
+        self.assertIsNone(world_pick._light_under(gpu, origin, ahead, 3.0))           # behind a wall
+        self.assertEqual(dict(world_pick.describe_light(light))["Far end"], "9.00")
+
+
+class RoadMirror(unittest.TestCase):
+    def test_the_mirrored_matrix_keeps_what_is_above_the_road(self):
+        from common.gfx import gpu, world_mirror
+        cam = software.Camera()
+        cam.target, cam.dist, cam.pitch, cam.yaw = np.array([0.0, 0.0, 3.0]), 20.0, 0.4, 0.3
+        m = gpu.view_proj(cam, 400, 300, near=0.3, far=30000.0)
+        mm = world_mirror.mirrored(m, 1.0)
+        above, below = np.array([2.0, 1.0, 4.0, 1.0]), np.array([2.0, 1.0, 0.5, 1.0])
+        self.assertGreater((mm @ above)[2], 0.0)
+        self.assertLess((mm @ below)[2], 0.0)
+        self.assertLess((mm @ above)[2], (mm @ above)[3])
+        reflected = np.array([2.0, 1.0, -2.0, 1.0])                 # the mirror image of `above` in z = 1
+        self.assertTrue(np.allclose((mm @ above)[[0, 1, 3]], (m @ reflected)[[0, 1, 3]]))
+
+    def test_a_world_with_roads_draws_its_mirror(self):
+        tmp = tempfile.TemporaryDirectory()
+        region, stream = fx.build(tmp.name, effect=1)
+        eng = engine.Engine("gpu")
+        try:
+            eng.wait_ready()
+            cam = software.Camera()
+            cam.target, cam.dist, cam.pitch, cam.yaw = np.array([0.0, 0.0, 0.0]), 45.0, 0.7, -1.57
+            eng.world_open(region, stream, owner=9)
+            eng.world_focus(0, 0, 1, owner=9)
+            end = time.time() + 30
+            while time.time() < end:
+                eng.poll(9)
+                s = eng.world_states.get(9)
+                if s and s.get("zone") == 101 and not s["pending"]:
+                    break
+                time.sleep(0.01)
+            for mirror in (True, False):
+                eng.world_options(dict(mirror=mirror), owner=9)
+                eng.request(cam, 300, 200, mode="textured", owner=9)
+                self.assertEqual(np.asarray(eng.wait_frame(owner=9)).shape, (200, 300, 3))
+            self.assertFalse(eng.errors, eng.errors)
+        finally:
+            eng.close()
+            tmp.cleanup()
+
+
+class EnvironmentPictures(unittest.TestCase):
+    def test_bc1_decoding_and_the_cube_made_from_a_2_to_1_picture(self):
+        from common.gfx import world_env
+        block = struct.pack("<HHI", 0xFFFF, 0x0000, 0)                 # white and black, every texel the first colour
+        d = dict(format="bc1-rgba-unorm", block=8, w=4, h=4, levels=[(block, 4, 4)])
+        self.assertTrue((world_env.decode_rgba(d) == 255).all())
+        two_one = dict(format="rgba8unorm", block=0, w=8, h=4, levels=[(bytes([200, 100, 50, 255]) * 32, 8, 4)])
+        cube = world_env.cube_from_equirect(two_one, 8)
+        self.assertEqual((len(cube["faces"]), cube["w"], cube["h"]), (6, 8, 8))
+        self.assertEqual(cube["faces"][0][0][0][:4], bytes([200, 100, 50, 255]))
+
+
+class MaterialKeys(unittest.TestCase):
+    def test_every_cached_material_is_keyed_by_effect_diffuse_normal(self):
+        import inspect
+        from common.gfx import world_gpu
+        src = inspect.getsource(world_gpu.WorldGpu._material)
+        self.assertEqual(src.count("key ="), 1)         # a second assignment would store a bind group under another key
 
 
 class WorldMotion(unittest.TestCase):

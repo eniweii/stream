@@ -14,6 +14,7 @@ the picture (quick, while dragging). Pictures return through two shared memory b
 renderer and says so (eng.info, eng.note); eng.adapters lists the graphics devices that were found.
 """
 import multiprocessing as mp
+import sys
 import time
 from collections import OrderedDict
 from multiprocessing import shared_memory
@@ -122,6 +123,10 @@ class _GpuBackend(object):
         elif owner in self.worlds:
             if what == "focus":
                 self.worlds[owner].set_focus(*args)
+            elif what == "unpick":
+                self.worlds[owner].unpick()
+            elif what == "pick":
+                self.worlds[owner].pick(_make_cam(args[0]), *args[1:])
             else:
                 self.worlds[owner].gpu.set_options(args[0])
                 self.worlds[owner].revision += 1
@@ -161,7 +166,8 @@ class _GpuBackend(object):
     def render(self, owner, cam, w, h, mode, shading, fast):
         session = self.worlds.get(owner)
         if session is not None:
-            session.gpu.options["untextured"] = mode != "textured"
+            session.gpu.options["untextured"] = mode == "flat"
+            session.gpu.set_view_mode(mode)
             return session.gpu.render(cam, w, h)
         return self.r.render(cam, w, h, mode, shading, scene=self.scenes.get(owner, _EMPTY_SCENE))        # a view without a scene draws the background
 
@@ -211,7 +217,10 @@ def server_main(conn, backend, shm_names, device=""):
                         sent[owner] = key
                         conn.send(("world", owner, session.state()))
                 except Exception:
-                    conn.send(("error", traceback.format_exc()))
+                    tb = traceback.format_exc()
+                    if sent.get(("error", owner)) != tb:            # once, not every frame
+                        sent[("error", owner)] = tb
+                        conn.send(("error", tb))
             # while a world is open, wake up to take in loaded sections even when the window sends nothing
             if worlds and not conn.poll(0.03):
                 continue
@@ -395,6 +404,13 @@ class Engine(object):
     def world_focus(self, x, y, z, owner=0):
         self._send(("world", owner, "focus", (float(x), float(y), float(z))))
 
+    def world_pick(self, cam, w, h, px, py, owner=0):
+        """Which object is at the pixel (px, py) of a w x h picture: the answer is in the world's state, 'picked'."""
+        self._send(("world", owner, "pick", (_cam_state(cam), int(w), int(h), float(px), float(py))))
+
+    def world_unpick(self, owner=0):
+        self._send(("world", owner, "unpick", ()))
+
     def world_options(self, options, owner=0):
         self._send(("world", owner, "options", (dict(options),)))
 
@@ -436,6 +452,8 @@ class Engine(object):
                     self.world_states[m[1]] = m[2]
                 elif m[0] == "error":
                     self.errors.append(m[1])
+                    sys.stderr.write(m[1] + "\n")
+                    sys.stderr.flush()
                 elif m[0] == "frame":
                     _, rid, who, w, h, slot, ms = m
                     self.last_ms = ms

@@ -20,6 +20,7 @@ VERSION = 2
 CARBON_EFFECTS = {0: "IDI_WORLD_FX", 1: "IDI_WORLDREFLECT_FX", 3: "IDI_WORLDNORMALMAP_FX", 13: "IDI_WORLDPRELIT_FX",
                   15: "IDI_SKY_FX", 20: "IDI_WORLDNORMALMAPNOFOG_FX", 25: "IDI_GLASSREFLECTSHADER_FX"}
 ALPHA_IS_NOT_OPACITY = (1, 25)          # the diffuse alpha is the reflection mask of roads and glass: never blended
+ROAD_EFFECT = 1                        # IDI_WORLDREFLECT_FX: MISCMAP1 is the mirrored picture of the scene
 SKY_EFFECTS = (15,)
 USAGE_LOCATION = dict([(("texcoord", i), i) for i in range(8)] + [(("color", 0), 8), (("color", 1), 9), (("fog", 0), 10)])
 

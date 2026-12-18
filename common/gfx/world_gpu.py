@@ -11,9 +11,9 @@ import time
 
 import numpy as np
 
-from ..shaders.build import ALPHA_IS_NOT_OPACITY, SKY_EFFECTS
-from ..tracks import texture_anim, world_anim
-from . import world_data
+from ..shaders.build import ALPHA_IS_NOT_OPACITY, ROAD_EFFECT, SKY_EFFECTS
+from ..tracks import scenery, texture_anim, world_anim
+from . import world_data, world_env, world_mirror, world_pick
 from .world_sprites import Sprites
 
 SHADER = """
@@ -75,6 +75,16 @@ fn fs_cutout(i : VOut) -> @location(0) vec4<f32> {
 fn fs_blend(i : VOut) -> @location(0) vec4<f32> {
     return shade(i, textureSample(tex, samp, i.uv));
 }
+
+@fragment
+fn fs_wire(i : VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(190.0 / 255.0, 200.0 / 255.0, 215.0 / 255.0, 1.0);
+}
+
+@fragment
+fn fs_select(i : VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.6, 0.1, 1.0);
+}
 """
 
 SKY = (110, 130, 160)
@@ -102,6 +112,9 @@ def _kind(effect, texture):
     return "cutout" if texture["usage"] == 1 else "opaque"
 
 
+MIRROR_W, MIRROR_H = 1024, 512            # the road mirror, whatever the size of the window
+
+
 class _Loaded(object):
     def __init__(self, data):
         self.data = data            # world_data.Section without its mesh and texture bytes
@@ -113,6 +126,8 @@ class _Loaded(object):
         self.moving_version = -1    # the WorldGpu.anim_version the list was made for
         self.lo, self.hi = data.lo, data.hi     # what the view test uses: the instances and what moves of them
         self.drawn = self.triangles = self.draws = 0
+        self.mirror = (None, None)  # the draw lists of the mirror pass: all but the roads
+        self.roads = None           # (rows, solid hashes, world xy lo, world xy hi) of the instances with a road part
         self.flares = Sprites.place(data, {})
         self.missing_solids = set()
         self.missing_textures = set()
@@ -136,6 +151,12 @@ class WorldGpu(object):
         self.builtin = {}
         for kind in KINDS:
             self.builtin[kind] = self._pipeline(pl, self.module, "vs", self.module, {"opaque": "fs", "cutout": "fs_cutout"}.get(kind, "fs_blend"), kind)
+        # view mode other than textured: the built-in shader only, as solid or as lines
+        self.view_mode = "textured"
+        self.wire = self._pipeline(pl, self.module, "vs", self.module, "fs_wire", "opaque", lines=True)
+        self.select = self._pipeline(pl, self.module, "vs", self.module, "fs_select", "select", lines=True)
+        self.selected = None        # (section number, instance index) of the clicked object
+        self.group_names = {}       # (scenery section, instance) -> [(override group, flags it sets)], from the region file
         self.effects = {}           # effect number -> translated shader (pipelines, constants)
         self.shader_notes = []
         self.shader_path = ""
@@ -145,7 +166,7 @@ class WorldGpu(object):
         self.textures = {}          # texture hash -> dict(group, usage, owners, nbytes)
         self.sections = {}          # number -> _Loaded
         self.options = dict(lod=0, show_hidden=False, power=1.0, brightness=2.0, fog=True, fog_distance=1500.0, reflection=0.3, shaders="",
-                            flares=True, emitters=True, lights=False, animations=True, texture_anim=True)
+                            flares=True, emitters=True, lights=False, animations=True, texture_anim=True, sky="", moon="", mirror=True)
         self.visible_sections = 0
         self.started = time.time()
         self.anim_nodes = {}        # section number -> world_anim nodes it holds
@@ -159,8 +180,15 @@ class WorldGpu(object):
         self.clock = 0.0
         self.markers = {}           # solid hash -> dict(rows, owners): flare markers, shared like the models
         self.sprites = Sprites(self)
+        self.mirror_view = None     # what the road's MISCMAP1 shows: the scene mirrored in the road, drawn first in every frame
+        self.mirror_target = None
+        self.mirror_plane = None    # (x, y, height, roads version) of the road under the camera, last found
+        self.frame_roads = 0        # counts the draw lists made: the roads may have changed
+        self.timing = dict(record=0.0, records=0, add=0.0, adds=0)      # seconds spent, for the status line
+        self.env_keys = {}          # name -> texture key: sky textures of GLOBAL, kept as long as the world is open
+        self.env_cube = None        # view of the window reflection as a cube map (the glass effect's ENVIROMAP)
 
-    def _pipeline(self, layout, vs_module, vs_entry, fs_module, fs_entry, kind):
+    def _pipeline(self, layout, vs_module, vs_entry, fs_module, fs_entry, kind, lines=False):
         target = dict(format="rgba8unorm")
         if kind in ("blend", "add", "subtract", "sky"):
             src, dst = {"add": ("src-alpha", "one"), "subtract": ("zero", "one-minus-src")}.get(kind, ("src-alpha", "one-minus-src-alpha"))
@@ -168,8 +196,9 @@ class WorldGpu(object):
                                    alpha=dict(src_factor="one", dst_factor="one-minus-src-alpha", operation="add"))
         return self.device.create_render_pipeline(
             layout=layout, vertex=dict(module=vs_module, entry_point=vs_entry, buffers=VERTEX_LAYOUT),
-            primitive=dict(topology="triangle-list", cull_mode="none"),
-            depth_stencil=dict(format="depth32float", depth_write_enabled=kind in ("opaque", "cutout"), depth_compare="less-equal"),
+            primitive=dict(topology="line-list" if lines else "triangle-list", cull_mode="none"),
+            depth_stencil=dict(format="depth32float", depth_write_enabled=kind in ("opaque", "cutout"),
+                               depth_compare="always" if kind == "select" else "less-equal"),
             multisample=dict(count=1), fragment=dict(module=fs_module, entry_point=fs_entry, targets=[target]))
 
     # ------------------------------------------------------------------------------------- the game's shaders
@@ -263,18 +292,38 @@ class WorldGpu(object):
             entries = [dict(binding=0, resource=self.r.sampler)]
             for reg, name, kind in e["samplers"]:
                 if kind == "cube":
-                    view = self._flat("cube")
+                    view = self.env_cube if name.startswith("ENVIROMAP") and self.env_cube is not None else self._flat("cube")
                 elif name.startswith("DIFFUSEMAP"):
                     view = self.textures[diffuse]["view"] if diffuse in self.textures else self._flat("white")
                 elif name.startswith("NORMALMAP"):
                     view = self.textures[normal]["view"] if normal in self.textures else self._flat("normal")
+                elif name.startswith("MISCMAP1") and effect == ROAD_EFFECT:
+                    view = self._mirror() if self.options["mirror"] else self._flat("mirror")
                 elif name.startswith("MISCMAP1") and effect in ALPHA_IS_NOT_OPACITY:
-                    view = self._flat("mirror")             # the game's planar reflection of the road
+                    view = self._flat("mirror")
+                elif name.startswith("MISCMAP1") and effect in SKY_EFFECTS:         # the moon: looked up around a fixed direction
+                    moon = self.env_keys.get(self.options["moon"]) or self._moon_key()
+                    view = self.textures[moon]["view"] if moon in self.textures and self.options["moon"] != "none" else self._flat("black")
                 else:
                     view = self._flat("black")
                 entries.append(dict(binding=reg + 1, resource=view))
             self.materials[key] = self.device.create_bind_group(layout=e["t_layout"], entries=entries)
         return self.materials[key]
+
+    def _moon_key(self):
+        names = sorted(n for n in self.env_keys if "MOON" in n)
+        return self.env_keys[names[0]] if names else None
+
+    def _mirror(self):
+        """The texture the mirror pass draws into (made once, whatever the window size: it is looked up by screen position)."""
+        if self.mirror_view is None:
+            w = self.wgpu
+            self.mirror_target = (
+                self.device.create_texture(size=(MIRROR_W, MIRROR_H, 1), format="rgba8unorm",
+                                           usage=w.TextureUsage.RENDER_ATTACHMENT | w.TextureUsage.TEXTURE_BINDING),
+                self.device.create_texture(size=(MIRROR_W, MIRROR_H, 1), format="depth32float", usage=w.TextureUsage.RENDER_ATTACHMENT))
+            self.mirror_view = self.mirror_target[0].create_view()
+        return self.mirror_view
 
     def _texture(self, d):
         w, dev = self.wgpu, self.device
@@ -301,7 +350,54 @@ class WorldGpu(object):
             total += len(raw)
         view = tex.create_view()
         group = dev.create_bind_group(layout=self.r.t_layout, entries=[dict(binding=0, resource=view), dict(binding=1, resource=self.r.sampler)])
-        return dict(group=group, view=view, usage=d["usage"], blend=d.get("blend", 0), scroll=d.get("scroll"), owners=set(), nbytes=total)
+        return dict(group=group, view=view, name=d.get("name", ""), usage=d["usage"], blend=d.get("blend", 0), scroll=d.get("scroll"), owners=set(), nbytes=total)
+
+    def set_environment(self, found):
+        """found: world_env.scan(). The sky textures, ready to be chosen."""
+        for name, (key, d, _where) in found.items():
+            if "SKY" not in name or "faces" in d:
+                continue
+            if key not in self.textures:
+                t = self._texture(d)
+                if t is None:
+                    continue
+                self.textures[key] = t
+            self.textures[key]["owners"].add("env")
+            self.env_keys[name] = key
+        window = found.get("WINDOWREFLECTION")
+        self.env_cube = None
+        if window:
+            try:
+                d = window[1]
+                if "faces" not in d and d["w"] != d["h"]:           # the cube map of glass needs square sides: a 2:1 picture is read as a sphere
+                    d = world_env.cube_from_equirect(d)
+                self.env_cube = self._cube(d)
+            except Exception as exc:
+                self.shader_notes.append("window reflection: %s: %s" % (type(exc).__name__, str(exc)[:80]))
+        self.materials.clear()
+        if self.env_cube is None:
+            self.shader_notes.append("no WINDOWREFLECTION in GLOBAL: glass shows a flat stand-in")
+        for s in self.sections.values():
+            s.bundles = None
+
+    def _cube(self, d):
+        """A cube map view of an environment texture; a flat picture is put on all six sides. None when the device cannot."""
+        w, dev = self.wgpu, self.device
+        if d["block"] and not self.has_bc:
+            return None
+        faces = d.get("faces") or [d["levels"]] * 6
+        tex = dev.create_texture(size=(d["w"], d["h"], 6), mip_level_count=len(faces[0]), format=d["format"],
+                                 usage=w.TextureUsage.TEXTURE_BINDING | w.TextureUsage.COPY_DST)
+        for face, levels in enumerate(faces):
+            for level, (raw, lw, lh) in enumerate(levels):
+                if d["block"]:
+                    bw, bh = max(1, (lw + 3) // 4), max(1, (lh + 3) // 4)
+                    size, row, rows = (bw * 4, bh * 4, 1), bw * d["block"], bh
+                else:
+                    size, row, rows = (lw, lh, 1), lw * 4, lh
+                dev.queue.write_texture(dict(texture=tex, mip_level=level, origin=(0, 0, face)), raw,
+                                        dict(offset=0, bytes_per_row=row, rows_per_image=rows), size)
+        return tex.create_view(dimension="cube")
 
     def add(self, section):
         """Upload a decoded section. Sections that were waiting for something it brings are recorded again."""
@@ -317,7 +413,8 @@ class WorldGpu(object):
             if h not in self.meshes:
                 self.meshes[h] = dict(vbuf=dev.create_buffer_with_data(data=verts.tobytes(), usage=w.BufferUsage.VERTEX),
                                       ibuf=dev.create_buffer_with_data(data=indices.tobytes(), usage=w.BufferUsage.INDEX),
-                                      parts=parts, owners=set(), nbytes=verts.nbytes + indices.nbytes)
+                                      parts=parts, owners=set(), nbytes=verts.nbytes + indices.nbytes,
+                                      name=section.solid_names.get(h, ""), pos=np.array(verts["pos"]), indices=indices, lines=None)
                 new_solids.add(h)
         new_markers = set()
         for h, rows in section.markers.items():
@@ -377,7 +474,9 @@ class WorldGpu(object):
                 del self.materials[key]
 
     def set_options(self, options):
-        rebuild = any(k in options and options[k] != self.options[k] for k in ("lod", "show_hidden", "animations"))
+        rebuild = any(k in options and options[k] != self.options[k] for k in ("lod", "show_hidden", "animations", "sky", "moon", "mirror"))
+        if any(k in options and options[k] != self.options[k] for k in ("moon", "mirror")):
+            self.materials.clear()
         options = dict(options)
         reload = options.pop("reload", False)
         self.options.update(options)
@@ -395,15 +494,30 @@ class WorldGpu(object):
 
     # ------------------------------------------------------------------------------------- draw lists
     def _record(self, s):
+        t0 = time.time()
+        try:
+            self._record_section(s)
+        finally:
+            self.timing["record"] += time.time() - t0
+            self.timing["records"] += 1
+
+    def _record_section(self, s):
+        world_data.gate(s.data, self.group_names)
+        self.frame_roads += 1
+        self._mirror()
         trans, groups, missing, s.source = world_data.batches(s.data, self.meshes, self.options["lod"], self.options["show_hidden"], True)
         s.moving, s.moving_version = [], -1
         s.missing_solids, s.missing_textures = missing, set()
         s.drawn = s.triangles = s.draws = s.nbytes = 0
         s.live = ([], [])
+        s.trans = trans
+        textured, wire = self.view_mode == "textured", self.view_mode == "wire"
         s.flares = Sprites.place(s.data, {h: m["rows"] for h, m in self.markers.items()})
         s.bundles = (None, None)
+        s.mirror, s.roads = (None, None), None
         if not groups:
             return
+        s.roads = world_mirror.road_boxes(self.meshes, groups, trans)
         s.instances = self.device.create_buffer_with_data(data=trans.tobytes(), usage=self.wgpu.BufferUsage.VERTEX | self.wgpu.BufferUsage.COPY_DST)
         s.nbytes = trans.nbytes
         todo = dict((k, []) for k in KINDS)
@@ -411,12 +525,19 @@ class WorldGpu(object):
             mesh = self.meshes[h]
             s.drawn += count
             for tex_hash, i0, ni, effect, normal in mesh["parts"]:
+                if effect in SKY_EFFECTS and self.options["sky"] in self.env_keys:      # the chosen sky instead of the dome's own
+                    tex_hash = self.env_keys[self.options["sky"]]
                 t = self.textures.get(tex_hash)
                 if t is None and tex_hash:
                     s.missing_textures.add(tex_hash)
                 kind = _kind(effect, t)
-                e = self.effects.get(effect)
-                if tex_hash in self.frame_slots or (t is not None and t.get("scroll")):
+                e = self.effects.get(effect) if textured else None
+                if not textured:
+                    if effect in SKY_EFFECTS:           # a solid or wire dome would only hide the background
+                        continue
+                    if wire or kind != "cutout":
+                        kind = "opaque"
+                elif tex_hash in self.frame_slots or (t is not None and t.get("scroll")):
                     if effect in ALPHA_IS_NOT_OPACITY and e is None:
                         kind = "opaque"
                     s.live[kind not in ("opaque", "cutout")].append((kind, mesh, i0, ni, first, count, effect, tex_hash, normal))
@@ -429,18 +550,23 @@ class WorldGpu(object):
                 else:
                     if effect in ALPHA_IS_NOT_OPACITY:      # the plain shader would blend with the reflection mask
                         kind = "opaque"
-                    state = (self.builtin[kind], self.g_group, t["group"] if t else self.r.default_group[0], None)
-                todo[kind].append((state, mesh, i0, ni, first, count))
+                    state = (self.wire if wire else self.builtin[kind], self.g_group, t["group"] if t else self.r.default_group[0], None)
+                if wire:                                # three lines, six indices, per triangle
+                    todo[kind].append((state, mesh, i0 * 2, ni * 2, first, count, effect == ROAD_EFFECT))
+                else:
+                    todo[kind].append((state, mesh, i0, ni, first, count, effect == ROAD_EFFECT))
                 s.triangles += ni // 3 * count
 
-        def bundle(kinds):
+        def bundle(kinds, mirror=False):
             if not any(todo[k] for k in kinds):
                 return None
             enc = self.device.create_render_bundle_encoder(color_formats=["rgba8unorm"], depth_stencil_format="depth32float")
             enc.set_vertex_buffer(1, s.instances)
             for k in kinds:
                 last_state, last_mesh = (None, None, None, None), None
-                for state, mesh, i0, ni, first, count in sorted(todo[k], key=lambda x: (id(x[0][0]), id(x[1]), id(x[0][2]))):
+                for state, mesh, i0, ni, first, count, road in sorted(todo[k], key=lambda x: (id(x[0][0]), id(x[1]), id(x[0][2]))):
+                    if mirror and road:                 # the road is what shows the mirror: it cannot be in it
+                        continue
                     if state[0] is not last_state[0]:           # another pipeline: every group again
                         enc.set_pipeline(state[0])
                         last_state = (state[0], None, None, None)
@@ -451,12 +577,101 @@ class WorldGpu(object):
                     last_state = state
                     if mesh is not last_mesh:
                         enc.set_vertex_buffer(0, mesh["vbuf"])
-                        enc.set_index_buffer(mesh["ibuf"], "uint32")
+                        enc.set_index_buffer(self._lines(mesh) if wire else mesh["ibuf"], "uint32")
                         last_mesh = mesh
                     enc.draw_indexed(ni, count, i0, 0, first)
-                    s.draws += 1
+                    s.draws += 0 if mirror else 1
             return enc.finish()
         s.bundles = (bundle(("opaque", "cutout")), bundle(("sky", "blend", "add", "subtract")))
+        if self.options["mirror"] and textured and not wire:
+            s.mirror = (bundle(("opaque", "cutout"), True), bundle(("sky", "blend", "add", "subtract"), True))
+
+    def _mirror_pass(self, cam, m, eye, g):
+        """The scene as seen in the plane of the road under the camera, drawn into the texture the road shader samples by screen position."""
+        d, o = self.device, self.options
+        plane = world_mirror.road_height(self, eye)
+        if plane is None or eye[2] < plane + 0.2:
+            return
+        mm = world_mirror.mirrored(m, plane)
+        mg = g.copy()
+        mg[:16] = np.ascontiguousarray(mm.T, np.float32).reshape(-1)
+        mg[16:19] = [eye[0], eye[1], 2.0 * plane - eye[2]]
+        d.queue.write_buffer(self.globals_buf, 0, mg.tobytes())
+        self.frame_id += 1
+        shown = [s for s in self.sections.values() if s.drawn and _in_view(mm, s.lo, s.hi)]
+        color, depth = self.mirror_target
+        enc = d.create_command_encoder()
+        rp = enc.begin_render_pass(
+            color_attachments=[dict(view=self.mirror_view, clear_value=tuple(c / 255.0 for c in SKY) + (1.0,), load_op="clear", store_op="store")],
+            depth_stencil_attachment=dict(view=depth.create_view(), depth_clear_value=1.0, depth_load_op="clear", depth_store_op="store"))
+        for i in (0, 1):
+            bundles = [s.mirror[i] for s in shown if s.mirror[i] is not None]
+            if bundles:
+                rp.execute_bundles(bundles)
+            self._draw_live(rp, shown, i, self.clock if o["texture_anim"] else 0.0, True)
+        self.sprites.draw(rp, world_mirror.MirroredCamera(cam), mm, [s for s in self.sections.values() if s.bundles is not None])
+        rp.end()
+        d.queue.submit([enc.finish()])
+        self.frame_id += 1
+        d.queue.write_buffer(self.globals_buf, 0, g.tobytes())
+
+    def _lines(self, mesh):
+        """The index buffer that draws a mesh as lines, made when first asked for."""
+        if mesh["lines"] is None:
+            tri = mesh["indices"].reshape(-1, 3)
+            data = np.ascontiguousarray(tri[:, [0, 1, 1, 2, 2, 0]], np.uint32)
+            mesh["lines"] = self.device.create_buffer_with_data(data=data.tobytes(), usage=self.wgpu.BufferUsage.INDEX)
+        return mesh["lines"]
+
+    def set_view_mode(self, mode):
+        if mode != self.view_mode:
+            self.view_mode = mode
+            for s in self.sections.values():
+                s.bundles = None
+
+    def _draw_selected(self, rp, shown):
+        if self.selected is None or self.selected[0] == "light":      # the marker layer rings a light
+            return
+        number, index = self.selected
+        s = self.sections.get(number)
+        if s is None or s not in shown:
+            return
+        for row in np.flatnonzero(s.source == index):
+            h = world_pick.solid_of(self, s, index)
+            mesh = self.meshes.get(h)
+            if mesh is None:
+                continue
+            rp.set_pipeline(self.select)
+            rp.set_bind_group(0, self.g_group)
+            rp.set_bind_group(1, self.r.default_group[0])
+            rp.set_vertex_buffer(0, mesh["vbuf"])
+            rp.set_vertex_buffer(1, s.instances)
+            rp.set_index_buffer(self._lines(mesh), "uint32")
+            rp.draw_indexed(len(mesh["indices"]) * 2, 1, 0, 0, int(row))
+
+    def hidden_movers(self):
+        """'' or how many moving instances are not drawn because of their flags, counted by flag and by override group."""
+        if self.options["show_hidden"] or not self.anim_bank.by_guid:
+            return ""
+        moving = np.array(list(self.anim_bank.by_guid), np.uint32)
+        total, flags, groups = 0, {}, {}
+        for s in self.sections.values():
+            d = s.data
+            if not len(d.guids):
+                continue
+            bits = world_data.hidden_bits(d)
+            for i in np.flatnonzero(np.isin(d.guids, moving) & (bits != 0)):
+                total += 1
+                for name in scenery.decode_instance_flags(int(bits[i])):
+                    flags[name] = flags.get(name, 0) + 1
+                for name in set(g for g, _f in self.group_names.get(tuple(int(v) for v in d.ids[i]), ())) or {"no group"}:
+                    groups[name] = groups.get(name, 0) + 1
+        if not total:
+            return ""
+
+        def counted(c):
+            return ", ".join("%s %d" % kv for kv in sorted(c.items(), key=lambda kv: -kv[1])[:6])
+        return "%d movers hidden by flags (%s; groups: %s)" % (total, counted(flags), counted(groups))
 
     # ------------------------------------------------------------------------------------- texture animation
     def _frames_changed(self):
@@ -503,13 +718,15 @@ class WorldGpu(object):
             cache["frame"] = self.frame_id
         return cache["group"]
 
-    def _draw_live(self, rp, shown, which, t):
+    def _draw_live(self, rp, shown, which, t, mirror=False):
         """The parts that scroll or swap frames, drawn with what the clock says (the draw lists only hold what stands still)."""
         for s in shown:
             if not s.live[which]:
                 continue
             rp.set_vertex_buffer(1, s.instances)
             for kind, mesh, i0, ni, first, count, effect, tex_hash, normal in s.live[which]:
+                if mirror and effect == ROAD_EFFECT:
+                    continue
                 slot = self.frame_slots.get(tex_hash)
                 shown_hash = slot[0].shown(slot[1], t) if slot is not None else tex_hash
                 if shown_hash not in self.textures:
@@ -600,6 +817,15 @@ class WorldGpu(object):
                 shown.append(s)
         self.visible_sections = len(shown)
         self._animate(shown)
+        if o["mirror"] and self.view_mode == "textured" and self.mirror_view is not None:
+            try:
+                self._mirror_pass(cam, m, eye, g)
+            except Exception as exc:                # the road mirror is a nicety: without it the road shows the flat stand-in
+                o["mirror"] = False
+                self.materials.clear()
+                for s in self.sections.values():
+                    s.bundles = None
+                self.shader_notes.append("road mirror off: %s: %s" % (type(exc).__name__, str(exc)[:80]))
         enc = d.create_command_encoder()
         rp = enc.begin_render_pass(
             color_attachments=[dict(view=color.create_view(), clear_value=tuple(c / 255.0 for c in SKY) + (1.0,), load_op="clear", store_op="store")],
@@ -609,6 +835,7 @@ class WorldGpu(object):
             if bundles:
                 rp.execute_bundles(bundles)
             self._draw_live(rp, shown, i, self.clock if o["texture_anim"] else 0.0)
+        self._draw_selected(rp, shown)
         self.sprites.draw(rp, cam, m, [s for s in self.sections.values() if s.bundles is not None])
         rp.end()
         enc.copy_texture_to_buffer(dict(texture=color, mip_level=0, origin=(0, 0, 0)), dict(buffer=buf, offset=0, bytes_per_row=row, rows_per_image=h), (w, h, 1))
