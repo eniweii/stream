@@ -109,7 +109,7 @@ class TabHost(ttk.Frame):
         self.next_btn.pack(side=tk.RIGHT)
         self.strip = ttk.Frame(bar)
         self.strip.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        self.strip.bind("<Configure>", lambda e: self._layout_tabs())
+        self.strip.bind("<Configure>", lambda e: self._layout_tabs_safely())
         self._buttons = []
 
         self.content = ttk.Frame(self)
@@ -215,6 +215,12 @@ class TabHost(ttk.Frame):
     def _scroll(self, step):
         self.first = max(0, min(len(self.tabs) - 1, self.first + step))
         self._layout_tabs()
+
+    def _layout_tabs_safely(self):
+        try:
+            self._layout_tabs()
+        except tk.TclError:                  # the window is being taken down: its buttons are gone already
+            pass
 
     def _layout_tabs(self, ensure=False):
         """ensure: the current tab must be visible (after show); arrows may scroll it out of sight."""

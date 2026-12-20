@@ -13,7 +13,7 @@ import numpy as np
 
 from ..shaders.build import ALPHA_IS_NOT_OPACITY, ROAD_EFFECT, SKY_EFFECTS
 from ..tracks import scenery, texture_anim, world_anim
-from . import world_data, world_env, world_mirror, world_pick
+from . import world_data, world_env, world_mirror, world_overlay, world_pick
 from .world_sprites import Sprites
 
 SHADER = """
@@ -166,7 +166,8 @@ class WorldGpu(object):
         self.textures = {}          # texture hash -> dict(group, usage, owners, nbytes)
         self.sections = {}          # number -> _Loaded
         self.options = dict(lod=0, show_hidden=False, power=1.0, brightness=2.0, fog=True, fog_distance=1500.0, reflection=0.3, shaders="",
-                            flares=True, emitters=True, lights=False, animations=True, texture_anim=True, sky="", moon="", mirror=True)
+                            flares=True, emitters=True, lights=False, animations=True, texture_anim=True, sky="", moon="", mirror=True,
+                            light_distance=250.0, fill=False)
         self.visible_sections = 0
         self.started = time.time()
         self.anim_nodes = {}        # section number -> world_anim nodes it holds
@@ -180,6 +181,7 @@ class WorldGpu(object):
         self.clock = 0.0
         self.markers = {}           # solid hash -> dict(rows, owners): flare markers, shared like the models
         self.sprites = Sprites(self)
+        self.overlay = world_overlay.Overlay(self)      # line layers sent by the viewer (lanes, collision walls)
         self.mirror_view = None     # what the road's MISCMAP1 shows: the scene mirrored in the road, drawn first in every frame
         self.mirror_target = None
         self.mirror_plane = None    # (x, y, height, roads version) of the road under the camera, last found
@@ -837,6 +839,7 @@ class WorldGpu(object):
             self._draw_live(rp, shown, i, self.clock if o["texture_anim"] else 0.0)
         self._draw_selected(rp, shown)
         self.sprites.draw(rp, cam, m, [s for s in self.sections.values() if s.bundles is not None])
+        self.overlay.draw(rp, m)
         rp.end()
         enc.copy_texture_to_buffer(dict(texture=color, mip_level=0, origin=(0, 0, 0)), dict(buffer=buf, offset=0, bytes_per_row=row, rows_per_image=h), (w, h, 1))
         d.queue.submit([enc.finish()])

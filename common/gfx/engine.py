@@ -115,7 +115,7 @@ class _GpuBackend(object):
         self.worlds = {}                # owner -> world_session.Session
 
     def world(self, owner, what, args):
-        """A streamed world for a view: what = 'open' (region, stream), 'focus' (x, y, z) or 'options' (dict)."""
+        """A streamed world for a view: what = 'open' (region, stream), 'focus' (x, y, z), 'options' (dict) or 'overlay' (layer name, line vertices)."""
         from . import world_gpu, world_session
         if what == "open":
             self.drop(owner)
@@ -127,6 +127,9 @@ class _GpuBackend(object):
                 self.worlds[owner].unpick()
             elif what == "pick":
                 self.worlds[owner].pick(_make_cam(args[0]), *args[1:])
+            elif what == "overlay":
+                self.worlds[owner].gpu.overlay.set(*args)
+                self.worlds[owner].revision += 1
             else:
                 self.worlds[owner].gpu.set_options(args[0])
                 self.worlds[owner].revision += 1
@@ -413,6 +416,10 @@ class Engine(object):
 
     def world_options(self, options, owner=0):
         self._send(("world", owner, "options", (dict(options),)))
+
+    def world_overlay(self, name, data, owner=0):
+        """A line layer of the world (common/gfx/world_overlay.LINE vertices, two per line); None removes the layer."""
+        self._send(("world", owner, "overlay", (name, data)))
 
     # ------------------------------------------------------------------------------------- frames
     def request(self, cam, w, h, mode="textured", shading="smooth", fast=False, scale=1.0, owner=0):

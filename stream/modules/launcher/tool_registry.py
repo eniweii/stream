@@ -21,6 +21,7 @@ COMPONENTS = [
     ]),
     ("races", "Races", "Race events from the attribute bins", [
         ("race_scan", "races/race_scan.py", "cli", "{folder}"),
+        ("race_preview (race list and report)", "world/race_preview.py", "cli", "{folder}"),
     ]),
     ("zones", "Zones", "Sound and gameplay zones", [
         ("export_zones", "zones/export_zones.py", "cli", ""),
@@ -66,6 +67,7 @@ COMPONENTS = [
     ]),
     ("viewers", "Viewers", "Windows for looking at the data", [
         ("Region viewer", "viewers/nfs_region_viewer.py", "gui", ""),
+        ("Race preview (2D)", "viewers/race_preview_viewer.py", "gui", ""),
         ("Plat entry viewer", "viewers/carbon_plat_viewer.py", "gui", ""),
         ("Material viewer", "viewers/carbon_material_viewer.py", "gui", ""),
     ]),

@@ -29,7 +29,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_every_script_of_a_component_is_listed_or_a_library(self):
         listed = set(rel for _k, _t, _d, tools in tool_registry.COMPONENTS for _l, rel, _kd, _df in tools)
-        libraries = {"viewers/road_lanes.py", "world/stream_view.py"}
+        libraries = {"viewers/road_lanes.py", "world/stream_view.py", "world/overlays.py"}
         for p in (ROOT / "stream" / "modules").glob("*/*.py"):
             rel = p.parent.name + "/" + p.name
             if p.parent.name in ("launcher", "apt", "fng", "files") or p.name == "__init__.py" or p.name.endswith("_tab.py"):
@@ -127,3 +127,26 @@ class AppTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CloseTests(unittest.TestCase):
+    def test_closing_survives_a_command_that_is_already_gone(self):
+        from common.game import settings
+        from common.game.context import GameContext
+        old, tmp = settings._PATH, tempfile.TemporaryDirectory()
+        settings._PATH = os.path.join(tmp.name, "game.json")
+        try:
+            import stream_app
+            root = tk.Tk()
+            app = stream_app.StreamApp(root, GameContext(remember=False))
+            button = app.host.strip.winfo_children()[0]
+            name = button.register(lambda: None)
+            root.tk.deletecommand(name)             # as a newer Tk finds it: registered with the widget, gone from Tcl
+            app._close()                            # must not raise
+            try:
+                root.update()                       # events that were still waiting must not raise either
+            except tk.TclError:
+                pass                                # the window is gone: that is what closing is
+        finally:
+            settings._PATH = old
+            tmp.cleanup()

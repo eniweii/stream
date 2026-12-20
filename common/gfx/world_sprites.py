@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from ..tracks.effects import FLARE_UNIDIRECTIONAL
-from . import world_data, world_effects as fx
+from . import world_data, world_effects as fx, world_overlay
 
 SHADER = """
 struct View { view_proj : mat4x4<f32>, right : vec4<f32>, up : vec4<f32> };
@@ -36,6 +36,28 @@ fn fs(i : VOut) -> @location(0) vec4<f32> {
 }
 """
 DOT, RING = -1, -2          # textures made here
+
+
+_SPHERE = []
+
+
+def _sphere_template(segments=24, stacks=8):
+    """Unit sphere shared by every light: (wire lines (n, 2, 3), the same with three great circles only, triangles (m, 3, 3))."""
+    if _SPHERE:
+        return _SPHERE
+    ang = np.linspace(0.0, 2.0 * np.pi, segments + 1)
+    ring = lambda lat: np.stack([np.cos(lat) * np.cos(ang), np.cos(lat) * np.sin(ang), np.full_like(ang, np.sin(lat))], 1)
+    great = [ring(0.0), np.stack([np.cos(ang), np.zeros_like(ang), np.sin(ang)], 1), np.stack([np.zeros_like(ang), np.cos(ang), np.sin(ang)], 1)]
+    pairs = lambda curves: np.array([[c[i], c[i + 1]] for c in curves for i in range(segments)])
+    wire = pairs(great + [ring(np.radians(a)) for a in (-60, -30, 30, 60)])
+    tris = []
+    for i in range(stacks):
+        a0, a1 = np.pi * (i / stacks - 0.5), np.pi * ((i + 1) / stacks - 0.5)
+        r0, r1 = ring(a0), ring(a1)
+        for k in range(len(r0) - 1):
+            tris += [[r0[k], r0[k + 1], r1[k]], [r0[k + 1], r1[k + 1], r1[k]]]
+    _SPHERE.extend([wire, pairs(great), np.array(tris)])
+    return _SPHERE
 
 
 class Sprites(object):
@@ -184,8 +206,53 @@ class Sprites(object):
                         uv = np.stack([(frame % nx) / nx, (frame // nx) / ny, np.full(len(pos), 1.0 / nx), np.full(len(pos), 1.0 / ny)], axis=1)
                 out.append((key, self.texture(key).get("blend") == 2, pos, half, colour, uv, angle))
 
+    _sphere_key = "unset"
+
+    def _light_spheres(self, sections, eye):
+        """The reach of every light near the camera as a real sphere in the overlay layer "lights": a wire sphere of far_end (dim),
+        a smaller one of far_start (bright) and, with Solid fill, the translucent far_end sphere. Rebuilt only when the camera moved
+        about 10 m, the loaded sections or the options changed. eye None = lights off."""
+        o = self.world.options
+        reach_max = float(o.get("light_distance", 250.0))
+        fill = bool(o.get("fill"))
+        key = None if eye is None else (tuple(sorted(id(s) for s in sections)), int(eye[0] // 10), int(eye[1] // 10), int(eye[2] // 10), reach_max, fill)
+        if key == self._sphere_key:
+            return
+        self._sphere_key = key
+        if key is None:
+            self.world.overlay.set("lights", None)
+            return
+        rows = [light for s in sections for light in s.data.lights if math.dist(light["position"], eye) < reach_max]
+        if not rows:
+            self.world.overlay.set("lights", None)
+            return
+        pos = np.array([r["position"] for r in rows], float)
+        colour = np.array([[c / 255.0 for c in r["colour"][:3]] for r in rows])
+        far = np.array([max(r["far_end"], 0.1) for r in rows])
+        near = np.array([r["far_start"] for r in rows])
+        wire, wire_inner, mesh = _sphere_template()
+        lines, cols = [], []
+        for radius, template, alpha, use in ((far, wire, 0.45, np.ones(len(rows), bool)), (near, wire_inner, 0.9, (near > 0.1) & (near < far - 0.05))):
+            if not use.any():
+                continue
+            p, r, c = pos[use], radius[use], colour[use]
+            pts = template[None] * r[:, None, None, None] + p[:, None, None, :]          # (lights, lines, 2, 3)
+            lines.append(pts.reshape(-1, 3))
+            cols.append(np.repeat(np.concatenate([c, np.full((len(c), 1), alpha)], 1), len(template) * 2, axis=0))
+        tris = None
+        if fill:
+            pts = mesh[None] * far[:, None, None, None] + pos[:, None, None, :]
+            tri_pos = pts.reshape(-1, 3)
+            tri_col = np.repeat(np.concatenate([colour, np.full((len(rows), 1), 0.10)], 1), len(mesh) * 3, axis=0)
+            tris = world_overlay.pack(tri_pos.astype(np.float32), tri_col.astype(np.float32))
+        self.world.overlay.set("lights", (world_overlay.pack(np.concatenate(lines).astype(np.float32), np.concatenate(cols).astype(np.float32)), tris))
+
     def _lights(self, out, sections, eye):
-        rows = [light for s in sections for light in s.data.lights if math.dist(light["position"], eye) < 250.0]
+        """Light-pack lights: a dot (bigger for a stronger light) and a row of dots along the direction of a directed light; the
+        range spheres are 3D, in the overlay layer (_light_spheres)."""
+        o = self.world.options
+        reach_max = float(o.get("light_distance", 250.0))
+        rows = [light for s in sections for light in s.data.lights if math.dist(light["position"], eye) < reach_max]
         if not rows:
             return
         n = len(rows)
@@ -193,9 +260,19 @@ class Sprites(object):
         colour = np.array([[c / 255.0 for c in r["colour"][:3]] + [1.0] for r in rows])
         self.counts["lights"] = n
         uv, zero = np.tile((0.0, 0.0, 1.0, 1.0), (n, 1)), np.zeros(n)
-        out.append((DOT, True, pos, np.full(n, 0.6), colour, uv, zero))
-        reach = np.array([max(r["far_end"], 0.1) for r in rows])          # the outline of a sphere of far_end
-        out.append((RING, False, pos, reach, colour * (1.0, 1.0, 1.0, 0.45), uv, zero))
+        strength = np.array([float(r["intensity"]) for r in rows])
+        out.append((DOT, True, pos, np.clip(0.4 + 0.2 * strength, 0.4, 1.4), colour, uv, zero))
+        far = np.array([max(r["far_end"], 0.1) for r in rows])
+        direction = np.array([r["direction"] for r in rows], float)
+        length = np.linalg.norm(direction, axis=1)
+        directed = length > 0.01
+        if directed.any():
+            unit = direction[directed] / length[directed][:, None]
+            step = np.clip(far[directed] * 0.12, 0.5, 3.0)
+            for k in range(1, 7):                                  # dots along the way the light points, getting smaller
+                m = int(directed.sum())
+                out.append((DOT, True, pos[directed] + unit * (step * k)[:, None], np.full(m, 0.30 - 0.03 * k),
+                            colour[directed] * (1.0, 1.0, 1.0, 0.9), uv[:m], zero[:m]))
         chosen = self.world.selected
         if chosen and chosen[0] == "light" and chosen[1] in self.world.sections:     # a white ring round the clicked one
             mark = self.world.sections[chosen[1]].data.lights[chosen[2]]["position"]
@@ -218,6 +295,7 @@ class Sprites(object):
             self._particles(out, sections, eye, t)
         if o["lights"]:
             self._lights(out, sections, eye)
+        self._light_spheres(sections, eye if o["lights"] else None)
         if not out:
             return
         total = sum(len(x[2]) for x in out)

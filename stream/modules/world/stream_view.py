@@ -2,7 +2,8 @@
 sections the game would (common/tracks/streaming), a map shows the drivable sections, a click on it jumps there.
 
 The camera is first person. Keys (after a click on the 3D view): W A S D or the arrows move, Q / E down / up, Shift moves four
-times as fast. Mouse: left drag looks around, right drag slides, wheel moves forward and back."""
+times as fast. Mouse: left drag looks around, right drag slides, wheel moves forward and back. A left click on an object shows its properties
+beside the view; a second click on it, Close or Esc unselects it."""
 import math
 import os
 import threading
@@ -18,6 +19,8 @@ from common.ui.tk_ui import WrapLabel, paned
 from common.ui.viewport import Viewport
 
 SHADER_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "outputs", "shaders", "carbon")
+
+AS_PLACED = "as placed"          # the sky dome with the texture it names itself
 
 MOVE_KEYS = {"w": (1, 0, 0), "up": (1, 0, 0), "s": (-1, 0, 0), "down": (-1, 0, 0), "a": (0, -1, 0), "left": (0, -1, 0),
              "d": (0, 1, 0), "right": (0, 1, 0), "q": (0, 0, -1), "e": (0, 0, 1)}
@@ -54,7 +57,24 @@ def look(cam, dyaw, dpitch):
 
 class StreamViewport(Viewport):
     """A viewport whose scene lives in the render process (a streamed world): only the camera is sent.
-    Mouse: left drag looks around, right drag slides, wheel moves forward and back."""
+    Mouse: left drag looks around, right drag slides, wheel moves forward and back, a left click picks."""
+
+    def __init__(self, parent, later, get_engine):
+        super().__init__(parent, later, get_engine)
+        self.on_pick = None
+        self._click = None
+        for b in self.shading_buttons:          # the streamed world has no lighting that would use it
+            b.state(["disabled"])
+
+    def _press(self, e, kind):
+        super()._press(e, kind)
+        self._click = (e.x, e.y) if kind == "orbit" else None
+
+    def _release(self, e):
+        super()._release(e)
+        if self._click and abs(e.x - self._click[0]) + abs(e.y - self._click[1]) <= 4 and self.on_pick:
+            self.on_pick(e.x, e.y)
+        self._click = None
 
     def _motion(self, e):
         if not self._drag:
@@ -108,9 +128,16 @@ class StreamView(ttk.Frame):
         self.zoom = 1.0
         self.keys = set()
         self._view_set = False
+        self.pick_shown = 0                                 # number of the newest click whose answer is shown
         self.shaders = ""                                   # folder of the built shaders, '' = built-in shader
         self.shader_text = ""
         self._shader_job = None
+        self._ov = {}                                       # what was read for the overlays: network, packs, links ...
+        self._ov_sent = {}                                  # layer -> the setting it was sent with (None = removed)
+        self._ov_job = None
+        self._ov_dirty = False
+        self._ov_note = ""
+        self._links_window = False
         self._build()
 
     # ----------------------------------------------------------------------------------------- window
@@ -138,13 +165,46 @@ class StreamView(ttk.Frame):
         self.fog_on, self.hidden_on = tk.BooleanVar(value=True), tk.BooleanVar(value=False)
         ttk.Checkbutton(opts, text="Fog", variable=self.fog_on, command=self.send_options).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Checkbutton(opts, text="Hidden objects", variable=self.hidden_on, command=self.send_options).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(opts, text="Sky").pack(side=tk.LEFT, padx=(8, 2))
+        self.sky_var = tk.StringVar(value=AS_PLACED)
+        self.sky_box = ttk.Combobox(opts, textvariable=self.sky_var, values=[AS_PLACED], state="readonly", width=20)
+        self.sky_box.pack(side=tk.LEFT)
+        self.sky_box.bind("<<ComboboxSelected>>", lambda e: self.send_options())
+        ttk.Label(opts, text="Moon").pack(side=tk.LEFT, padx=(8, 2))
+        self.moon_var = tk.StringVar(value=AS_PLACED)
+        self.moon_box = ttk.Combobox(opts, textvariable=self.moon_var, values=[AS_PLACED, "none"], state="readonly", width=20)
+        self.moon_box.pack(side=tk.LEFT)
+        self.moon_box.bind("<<ComboboxSelected>>", lambda e: self.send_options())
         ttk.Button(opts, text="Rebuild shaders", command=lambda: self.prepare_shaders(force=True)).pack(side=tk.LEFT, padx=8)
         self.flares_on, self.emitters_on, self.lights_on = tk.BooleanVar(value=True), tk.BooleanVar(value=True), tk.BooleanVar(value=False)
         self.motion_on, self.texture_anim_on = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
+        self.mirror_on = tk.BooleanVar(value=True)
         layers = ttk.Frame(self)
         layers.pack(fill=tk.X)
-        for label, var in (("Flares", self.flares_on), ("Emitters", self.emitters_on), ("Light packs", self.lights_on), ("Moving objects", self.motion_on), ("Texture animation", self.texture_anim_on)):
+        for label, var in (("Flares", self.flares_on), ("Emitters", self.emitters_on), ("Light packs", self.lights_on), ("Moving objects", self.motion_on), ("Texture animation", self.texture_anim_on), ("Road mirror", self.mirror_on)):
             ttk.Checkbutton(layers, text=label, variable=var, command=self.send_options).pack(side=tk.LEFT, padx=(0, 10))
+        self.lanes_on, self.decision_on, self.notraffic_on, self.collision_on = (tk.BooleanVar(value=False) for _ in range(4))
+        over = ttk.Frame(self)
+        over.pack(fill=tk.X)
+        self.groups_on, self.fill_on = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self._ov_groups = None                              # None = every barrier group, else the set of group numbers to show
+        for label, var in (("Lanes", self.lanes_on), ("Decision lanes", self.decision_on), ("NoTraffic lanes", self.notraffic_on),
+                           ("Collision walls", self.collision_on), ("Barrier groups", self.groups_on), ("Solid fill", self.fill_on)):
+            ttk.Checkbutton(over, text=label, variable=var, command=self.overlays_changed).pack(side=tk.LEFT, padx=(0, 10))
+        self.race_on, self.race_shortcuts, self.race_route, self.race_barriers = (tk.BooleanVar(value=v) for v in (False, True, True, True))
+        self._race_name, self._race_report, self._race_start, self._race_win = "", "", None, None
+        self.race_names, self.race_language = tk.BooleanVar(value=False), tk.StringVar(value="English")
+        ttk.Checkbutton(over, text="Race preview", variable=self.race_on, command=self.race_toggled).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(over, text="Races...", command=self.show_races).pack(side=tk.LEFT, padx=(0, 10))
+        self.light_dist_var = tk.IntVar(value=250)
+        ttk.Label(over, text="Light distance").pack(side=tk.LEFT)
+        sp = ttk.Spinbox(over, textvariable=self.light_dist_var, width=5, from_=25, to=5000, increment=25, command=self.send_options)
+        sp.pack(side=tk.LEFT, padx=(2, 10))
+        sp.bind("<Return>", lambda e: self.send_options())
+        sp.bind("<FocusOut>", lambda e: self.send_options())
+        ttk.Button(over, text="Barrier links...", command=self.show_links).pack(side=tk.LEFT, padx=4)
+        self.overlay_text = ttk.Label(over, text="")
+        self.overlay_text.pack(side=tk.LEFT, padx=8)
         self.status = WrapLabel(self, text="Pick a stream file above.")
         self.status.pack(fill=tk.X)
         main = paned(self, "horizontal")
@@ -153,6 +213,26 @@ class StreamView(ttk.Frame):
         self.view = StreamViewport(main, self.host.later, self.host.engine)
         main.add(self.map, weight=0)
         main.add(self.view, weight=1)
+        self.main = main
+        self.view.on_pick = self.pick
+        self.props = ttk.Frame(main, width=340)
+        bar = ttk.Frame(self.props)
+        bar.pack(fill=tk.X)
+        ttk.Label(bar, text="Properties").pack(side=tk.LEFT)
+        ttk.Button(bar, text="Close", command=self.unselect).pack(side=tk.RIGHT)
+        ttk.Button(bar, text="Copy", command=self.copy_props).pack(side=tk.RIGHT)
+        self.tree = ttk.Treeview(self.props, columns=("value",), selectmode="extended")
+        self.tree.heading("#0", text="Property")
+        self.tree.heading("value", text="Value")
+        self.tree.column("#0", width=110, stretch=False)
+        self.tree.column("value", width=420, stretch=True)
+        across = ttk.Scrollbar(self.props, orient=tk.HORIZONTAL, command=self.tree.xview)
+        down = ttk.Scrollbar(self.props, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(xscrollcommand=across.set, yscrollcommand=down.set)
+        across.pack(side=tk.BOTTOM, fill=tk.X)
+        down.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree.pack(fill=tk.BOTH, expand=True)
+        self.view.canvas.bind("<Escape>", lambda e: self.unselect())
         self.map.bind("<Configure>", lambda e: self.draw_map())
         self.map.bind("<ButtonRelease-1>", self._map_click)
         self.map.bind("<MouseWheel>", lambda e: self._map_zoom(1.25 if e.delta > 0 else 0.8))
@@ -179,6 +259,7 @@ class StreamView(ttk.Frame):
         same = path == self.path
         self.close()
         self.plan, self.path, self.region_path = plan, path, region_path
+        self._ov, self._ov_sent = {}, {}
         if not same or not self._view_set:
             b = min(plan.boundaries, key=lambda x: x.ID)
             self.view.reset()
@@ -203,6 +284,8 @@ class StreamView(ttk.Frame):
             self.active = False
             self.view.release()
             self.state, self.revision, self.sent_focus = {}, None, None
+            self.pick_shown = 0
+            self.close_props()
 
     def send_options(self):
         if not self.active or self.engine is None:
@@ -210,8 +293,10 @@ class StreamView(ttk.Frame):
         try:
             o = dict(lod="ABC".index(self.lod_var.get()), show_hidden=bool(self.hidden_on.get()), power=float(self.power_var.get()),
                      brightness=float(self.bright_var.get()), fog=bool(self.fog_on.get()), fog_distance=float(self.fog_var.get()),
-                     reflection=float(self.reflect_var.get()), shaders=self.shaders, flares=bool(self.flares_on.get()),
-                     emitters=bool(self.emitters_on.get()), lights=bool(self.lights_on.get()), animations=bool(self.motion_on.get()), texture_anim=bool(self.texture_anim_on.get()))
+                     reflection=float(self.reflect_var.get()), sky="" if self.sky_var.get() == AS_PLACED else self.sky_var.get(),
+                     moon="" if self.moon_var.get() == AS_PLACED else self.moon_var.get(), mirror=bool(self.mirror_on.get()), shaders=self.shaders, flares=bool(self.flares_on.get()),
+                     emitters=bool(self.emitters_on.get()), lights=bool(self.lights_on.get()), animations=bool(self.motion_on.get()), texture_anim=bool(self.texture_anim_on.get()),
+                     light_distance=float(self.light_dist_var.get()), fill=bool(self.fill_on.get()))
         except (tk.TclError, ValueError):
             return
         self.engine.world_options(o, self.view.owner)
@@ -256,6 +341,35 @@ class StreamView(ttk.Frame):
             self.send_options()
             self.engine.world_options(dict(reload=True), self.view.owner)
 
+    # ----------------------------------------------------------------------------------------- properties
+    def pick(self, x, y):
+        if self.active and self.engine is not None:
+            c = self.view.canvas
+            self.engine.world_pick(self.view.cam, max(c.winfo_width(), 16), max(c.winfo_height(), 16), x, y, self.view.owner)
+
+    def unselect(self):
+        """Close the panel and take the outline off the object."""
+        self.close_props()
+        if self.active and self.engine is not None:
+            self.engine.world_unpick(self.view.owner)
+
+    def show_props(self, rows):
+        self.tree.delete(*self.tree.get_children())
+        for name, value in rows:
+            self.tree.insert("", tk.END, text=name, values=(value,))
+        if str(self.props) not in self.main.panes():
+            self.main.add(self.props, weight=0)
+
+    def close_props(self):
+        if str(self.props) in self.main.panes():
+            self.main.forget(self.props)
+
+    def copy_props(self):
+        """The selected rows, or all of them, as text."""
+        rows = self.tree.selection() or self.tree.get_children()
+        self.clipboard_clear()
+        self.clipboard_append("\n".join("%s\t%s" % (self.tree.item(r, "text"), self.tree.item(r, "values")[0]) for r in rows))
+
     # ----------------------------------------------------------------------------------------- running
     def _key_down(self, e):
         k = e.keysym.lower()
@@ -281,6 +395,8 @@ class StreamView(ttk.Frame):
                 eng.world_open(self.region_path, self.path, self.view.owner)
                 self.sent_focus = self.revision = None
                 self.send_options()
+                self._ov_sent = {}
+                self._ov_dirty = True
             step = [MOVE_KEYS[k] for k in self.keys if k in MOVE_KEYS]
             if step:
                 self.move(*[sum(c) for c in zip(*step)])
@@ -291,6 +407,8 @@ class StreamView(ttk.Frame):
                 eng.world_focus(x, y, z, self.view.owner)
                 self.draw_position()
             self._shader_tick()
+            self._overlay_tick()
+            self._overlay_label()
             eng.poll(-1)
             state = eng.world_states.get(self.view.owner)
             if state is not None:
@@ -301,6 +419,274 @@ class StreamView(ttk.Frame):
         finally:
             self.host.later(50, self._tick)
 
+    # ----------------------------------------------------------------------------------------- overlays
+    def overlays_changed(self):
+        self._ov_dirty = True
+        self.send_options()                                 # Solid fill also fills the light ranges
+
+    def _want(self):
+        """layer -> its setting (None = off). The setting decides when a layer is built again."""
+        fill = bool(self.fill_on.get())
+        groups = None if self._ov_groups is None else frozenset(self._ov_groups)
+        return dict(lanes=(bool(self.decision_on.get()), bool(self.notraffic_on.get()), fill) if self.lanes_on.get() else None,
+                    collision=(fill,) if self.collision_on.get() else None,
+                    collision_groups=(fill, groups) if self.groups_on.get() else None,
+                    race=((self._race_name, bool(self.race_shortcuts.get()), bool(self.race_route.get()), bool(self.race_barriers.get()), fill, self.race_language.get())
+                          if self.race_on.get() and self._race_name else None))
+
+    def _read(self, what):
+        """The data an overlay needs, read once per stream file (runs in the job thread)."""
+        import overlays                                 # imported here: the overlays are only needed once a layer is switched on
+        from common.tracks import carp, collision_pack, scenery
+        ov, game = self._ov, os.path.dirname(os.path.dirname(os.path.abspath(self.path)))
+        if what == "network" and "network" not in ov:
+            with open(self.region_path, "rb") as f:
+                data = f.read()
+            offset = carp.find_carp_offset(data)
+            network = carp.load_road_network_from_carp(data, offset) if offset is not None else None
+            if network is None or not network.nodes:
+                raise ValueError("no road network in %s" % os.path.basename(self.region_path))
+            ov["network"] = network
+            from common.tracks import trackpath
+            import race_preview
+            ov["roads"] = race_preview.prepare_roads(network, trackpath.load_track_paths(data))
+        elif what == "packs" and "packs" not in ov:
+            ov["packs"] = collision_pack.load_collision_packs(self.path)
+        elif what == "links" and "links" not in ov:
+            self._read("packs")
+            with open(self.region_path, "rb") as f:
+                groups = scenery.parse_stream_scenery(f.read()).groups
+            calls, note = {}, ""
+            try:
+                import race_scan
+                calls = race_scan.barrier_calls(race_scan.Vault.from_game_files(game))
+            except Exception as exc:                        # without the race data every group stays uncalled
+                note = "race data not read (%s: %s)" % (type(exc).__name__, str(exc)[:60])
+            ov["links"] = overlays.barrier_links(groups, ov["packs"], calls)
+            ov["links_note"] = note
+        elif what == "races" and "races" not in ov:
+            import race_preview
+            ov["races"] = race_preview.load_races(game=game)
+            ov["strings"], ov["strings_note"] = race_preview.load_strings(game)
+        return ov.get(what)
+
+    def _build_race(self, setting):
+        """(layer, report text, start point) of one race: its objects, the route over the game's roads and the barrier walls it calls."""
+        import overlays
+        import race_preview
+        name, show_shortcut_route, show_route, show_barriers, fill, language = setting
+        network = self._read("network")
+        ctx = dict(data=self._read("races"), network=network, roads=self._ov["roads"], packs=self._read("packs"), links=self._read("links"),
+                   strings=self._ov.get("strings"), strings_note=self._ov.get("strings_note", ""))
+        done = race_preview.compute_race(ctx, name, language)
+        layers = [race_preview.race_layer(done["objects"], done["route"], fill, show_route, done["route_shortcuts"], show_shortcut_route)]
+        if show_barriers and done["numbers"]:
+            layers.append(overlays.collision_layer(ctx["packs"], ctx["links"], "groups", done["numbers"], fill))
+        start = next(((float(o["x"]), float(o["y"]), float(o["z"])) for o in done["objects"] if o["role"] == "start"), None)
+        return race_preview.join_layers(*layers), done["report"], start
+
+    def _overlay_tick(self):
+        import overlays
+        job = self._ov_job
+        if job is not None:
+            if job["thread"].is_alive():
+                return
+            self._ov_job = None
+            if "error" in job:
+                self._ov_note = "%s: %s" % (job["name"], job["error"])
+                self._ov_sent[job["name"]] = job["setting"]                 # do not try again until the setting changes
+            elif job["name"] == "races":
+                self._ov_note = ""
+                self._open_races_window()
+            elif job["name"] == "links":
+                self._ov_note = overlays.summary(self._ov["links"]) + (" - " + self._ov["links_note"] if self._ov["links_note"] else "")
+                if self._links_window:
+                    self._links_window = False
+                    self._open_links_window()
+            else:
+                if job["name"] == "race":
+                    self._race_report, self._race_start = job["report"], job["start"]
+                    self._refresh_race_window()
+                self.engine.world_overlay(job["name"], job["data"], self.view.owner)
+                self._ov_note = ""
+                self._ov_sent[job["name"]] = job["setting"]
+                self._ov_dirty = True
+        if self._ov_job is not None or not self._ov_dirty or self.engine is None or not self.path:
+            return
+        self._ov_dirty = False
+        for name, setting in self._want().items():
+            if self._ov_sent.get(name, None) == setting and name in self._ov_sent:
+                continue
+            if setting is None:
+                self.engine.world_overlay(name, None, self.view.owner)
+                self._ov_sent[name] = None
+                self.view.redraw()
+                continue
+            self._start_job(name, setting)
+            self._ov_dirty = True
+            return
+        self.view.redraw()
+
+    def _overlay_label(self):
+        counts = (self.state or {}).get("overlay") or {}
+        text = " - ".join(t for t in (", ".join("%d %s lines" % (n, k) for k, n in sorted(counts.items())), self._ov_note) if t)
+        if text != self.overlay_text.cget("text"):
+            self.overlay_text.configure(text=text)
+
+    def _start_job(self, name, setting):
+        import overlays
+        job = self._ov_job = dict(name=name, setting=setting)
+
+        def run():
+            try:
+                if name == "lanes":
+                    job["data"] = overlays.lane_layer(self._read("network"), decision=setting[0], no_traffic=setting[1], fill=setting[2])
+                elif name == "collision":
+                    job["data"] = overlays.collision_layer(self._read("packs"), None, "base", None, setting[0])
+                elif name == "collision_groups":
+                    job["data"] = overlays.collision_layer(self._read("packs"), self._read("links"), "groups", setting[1], setting[0])
+                elif name == "race":
+                    job["data"], job["report"], job["start"] = self._build_race(setting)
+                else:
+                    self._read(name)
+            except Exception as exc:
+                job["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:100])
+        job["thread"] = threading.Thread(target=run, daemon=True)
+        self._ov_note = "building %s ..." % name
+        job["thread"].start()
+
+    def race_toggled(self):
+        if self.race_on.get() and not self._race_name:
+            self.show_races()
+        self.overlays_changed()
+
+    def show_races(self):
+        """Window with the races of the game: pick one and it is shown in the 3D view."""
+        if "races" in self._ov:
+            self._open_races_window()
+        elif self.path and self._ov_job is None:
+            self._start_job("races", None)
+
+    def _open_races_window(self):
+        if self._race_win is not None and self._race_win.winfo_exists():
+            self._race_win.lift()
+            return
+        data = self._ov["races"]
+        win = self._race_win = tk.Toplevel(self)
+        win.title("Races - %d from the game" % len(data["races"]))
+        top = ttk.Frame(win)
+        top.pack(fill=tk.X, padx=6, pady=4)
+        types = ["all"] + sorted(set(str(r["type"]) for r in data["races"]))
+        kind, find = tk.StringVar(value="all"), tk.StringVar()
+        ttk.Label(top, text="Type").pack(side=tk.LEFT)
+        ttk.Combobox(top, textvariable=kind, values=types, state="readonly", width=12).pack(side=tk.LEFT, padx=4)
+        ttk.Label(top, text="Find").pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Entry(top, textvariable=find, width=18).pack(side=tk.LEFT, padx=4)
+        body = ttk.Frame(win)
+        body.pack(fill=tk.BOTH, expand=True, padx=6)
+        box = tk.Listbox(body, width=44, height=22, exportselection=False)
+        box.pack(side=tk.LEFT, fill=tk.Y)
+        text = tk.Text(body, width=64, height=22, wrap="word")
+        text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0))
+        self._race_text = text
+        shown = []
+
+        def refill(*_):
+            box.delete(0, tk.END)
+            shown[:] = [r for r in data["races"] if (kind.get() == "all" or str(r["type"]) == kind.get()) and find.get().lower() in str(r["race"]).lower()]
+            strings = (self._ov.get("strings") or {}).get(self.race_language.get(), {})
+            for r in shown:
+                name = race_preview.display_name(r, strings)[0] if self.race_names.get() else None
+                box.insert(tk.END, "%s   %s   %s" % ("%s  [%s]" % (name, str(r["race"]).split("/")[-1]) if name else r["race"], r["type"], r["region"]))
+            if self._race_name in [r["race"] for r in shown]:
+                box.selection_set([r["race"] for r in shown].index(self._race_name))
+        import race_preview
+        names = ttk.Checkbutton(top, text="Resolved names", variable=self.race_names, command=refill)
+        names.pack(side=tk.LEFT, padx=(12, 4))
+        languages = sorted(self._ov.get("strings") or []) or ["English"]
+        if self.race_language.get() not in languages:
+            self.race_language.set("English" if "English" in languages else languages[0])
+        lang = ttk.Combobox(top, textvariable=self.race_language, values=languages, state="readonly", width=12)
+        lang.pack(side=tk.LEFT)
+        lang.bind("<<ComboboxSelected>>", lambda e: (refill(), self.overlays_changed() if self._race_name else None))
+        kind.trace_add("write", refill)
+        find.trace_add("write", refill)
+
+        def picked(_event=None):
+            sel = box.curselection()
+            if sel:
+                self._race_name, self._race_report = shown[sel[0]]["race"], "building the race ..."
+                self.race_on.set(True)
+                self._refresh_race_window()
+                self.overlays_changed()
+        box.bind("<<ListboxSelect>>", picked)
+        bottom = ttk.Frame(win)
+        bottom.pack(fill=tk.X, padx=6, pady=4)
+        for label, var in (("Show race", self.race_on), ("Route with shortcuts", self.race_shortcuts), ("Route", self.race_route), ("Barrier walls", self.race_barriers)):
+            ttk.Checkbutton(bottom, text=label, variable=var, command=self.overlays_changed).pack(side=tk.LEFT, padx=(0, 10))
+
+        def go_start():
+            # the camera is what moves; the streaming focus follows it on the next tick
+            if self._race_start is not None:
+                x, y, z = self._race_start
+                set_eye(self.view.cam, (x, y, z + 3.0))
+                self.snap_ground, self.sent_focus = True, None
+                self.draw_position()
+                self.view.redraw()
+        ttk.Button(bottom, text="Go to start", command=go_start).pack(side=tk.LEFT, padx=4)
+        refill()
+        self._refresh_race_window()
+
+    def _refresh_race_window(self):
+        win = self._race_win
+        if win is not None and win.winfo_exists():
+            self._race_text.delete("1.0", tk.END)
+            self._race_text.insert("1.0", self._race_report or "Pick a race.")
+
+    def show_links(self):
+        """Window with the barrier links: collision group number, scenery group, how the race data calls it."""
+        if "links" in self._ov:
+            self._open_links_window()
+        elif self.path and self._ov_job is None:
+            self._links_window = True
+            self._start_job("links", None)
+
+    def _open_links_window(self):
+        import overlays
+        rows = self._ov["links"]
+        win = tk.Toplevel(self)
+        win.title("Barrier links - %s" % overlays.summary(rows))
+        cols = ("group_number", "key", "name", "race_form", "call_as", "races", "instances", "sections", "status")
+        tree = ttk.Treeview(win, columns=cols, show="headings", height=24, selectmode="extended")
+        for c in cols:
+            tree.heading(c, text=c)
+            tree.column(c, width=170 if c in ("name", "call_as") else 90, anchor="w")
+        for r in rows:
+            tree.insert("", "end", values=[r[c] for c in cols])
+        bar = ttk.Scrollbar(win, command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+
+        def save():
+            path = filedialog.asksaveasfilename(parent=win, title="Save barrier links", defaultextension=".tsv", initialfile="barrier_links.tsv")
+            if path:
+                overlays.write_links_tsv(rows, path)
+        def show(only):
+            """Barrier groups layer: only the selected groups (rows with a group number), or all of them."""
+            numbers = set(int(tree.item(i, "values")[0]) for i in tree.selection()) - {0} if only else None
+            if only and not numbers:
+                return
+            self._ov_groups = numbers
+            self.groups_on.set(True)
+            self.overlays_changed()
+        bottom = ttk.Frame(win)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Button(bottom, text="Save TSV...", command=save).pack(side=tk.LEFT, padx=4, pady=4)
+        ttk.Button(bottom, text="Show selected groups", command=lambda: show(True)).pack(side=tk.LEFT, padx=4)
+        ttk.Button(bottom, text="Show all groups", command=lambda: show(False)).pack(side=tk.LEFT, padx=4)
+        ttk.Label(bottom, text=self._ov.get("links_note", "")).pack(side=tk.LEFT, padx=8)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        bar.pack(side=tk.RIGHT, fill=tk.Y)
+
     def _take(self, state):
         if state is self.state:
             return
@@ -308,6 +694,17 @@ class StreamView(ttk.Frame):
         if state.get("error"):
             self.status.configure(text=state["error"])
             return
+        skies = [AS_PLACED] + state.get("skies", [])
+        if list(self.sky_box.cget("values")) != skies:
+            self.sky_box.configure(values=skies)
+            self.moon_box.configure(values=[AS_PLACED, "none"] + [n for n in skies if "MOON" in n])
+        picked = state.get("picked")
+        if picked and picked[0] != self.pick_shown:
+            self.pick_shown = picked[0]
+            if picked[1] is None:
+                self.close_props()
+            else:
+                self.show_props(picked[1])
         if state["revision"] != self.revision:
             self.revision = state["revision"]
             self.view.redraw()
@@ -329,9 +726,17 @@ class StreamView(ttk.Frame):
             text += " - %s" % state["notes"][0]
         text += " - %d emitters, %d lights, %d moving objects, %d animated texture parts" % (state.get("emitters", 0), state.get("lights", 0),
                                                                                           state.get("moving", 0), state.get("live", 0))
+        tm = state.get("timing")
+        if tm and state["pending"]:
+            text += " - seconds: groups %.1f, effects %.1f, decode %.1f (%d), add %.1f (%d), draw lists %.1f (%d)" % (
+                tm.get("groups", 0), tm.get("effects", 0), tm.get("decode", 0), tm.get("decodes", 0), tm["add"], tm["adds"], tm["record"], tm["records"])
+        if state.get("hidden_movers"):
+            text += " - " + state["hidden_movers"]
         if state.get("effect_note"):
             text += " - " + state["effect_note"]
         text += " - " + self.shader_text
+        if self.engine is not None and self.engine.errors:        # something went wrong in the render process: its last line
+            text += " - ERROR: " + self.engine.errors[-1].strip().splitlines()[-1][:200]
         self.status.configure(text=text)
         if old.get("zone") != state["zone"] or old.get("loaded") != state["loaded"]:
             self.draw_map()

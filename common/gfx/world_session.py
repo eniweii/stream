@@ -254,5 +254,5 @@ class Session(object):
                     draws=sum(s.draws for s in loaded), solids=len(g.meshes), textures=len(g.textures),
                     ground=self.ground(), notes=(g.shader_notes + [n for s in loaded for n in s.data.notes])[:20], effects=sorted(g.effects),
                     sprites=dict(g.sprites.counts), emitters=sum(len(s.data.triggers) for s in loaded),
-                    lights=sum(len(s.data.lights) for s in loaded), effect_note=self.effect_note, animated=g.sprites.animated(), moving=g.moving_count(), live=g.live_count(), picked=self.picked, skies=sorted(g.env_keys), timing=dict(g.timing),
+                    lights=sum(len(s.data.lights) for s in loaded), overlay=g.overlay.counts(), effect_note=self.effect_note, animated=g.sprites.animated(), moving=g.moving_count(), live=g.live_count(), picked=self.picked, skies=sorted(g.env_keys), timing=dict(g.timing),
                     hidden_movers=g.hidden_movers(), error="")

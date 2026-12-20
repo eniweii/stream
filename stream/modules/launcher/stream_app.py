@@ -200,7 +200,11 @@ class StreamApp(object):
 
     def _close(self):
         self.shutdown()
-        self.root.destroy()
+        self.root.quit()                # the main loop ends in any case, even if a widget cannot be taken down cleanly
+        try:
+            self.root.destroy()
+        except tk.TclError:             # newer Tk versions refuse to delete a command that was deleted already: nothing is left to clean up
+            pass
 
 
 def run():

@@ -149,7 +149,63 @@ def write_tsv(path, header, rows):
             w.writerow([fmt(c) for c in r])
 
 
-def scan(vault, out, log):
+def barrier_calls(vault):
+    """What the race data calls: {group key: dict(form, text, races)}. The form is 'hex' when the race data gives the group as a
+    hash (BarriersExtra "0x..." text) and 'name' when it gives a name (a Barriers number is BARRIER_SPLINE_<n>); text is the
+    value as the race data writes it, so a barrier can be called exactly the way the race data calls it."""
+    found = {}
+    for folder, root in vault.records:
+        d = (root.get("Data") or {}) if folder.startswith(RACE_BIN_PREFIX) else {}
+        if "EventID" not in d:
+            continue
+        for src in ("Barriers", "BarriersExtra"):
+            arr = d.get(src)
+            for item in (arr or {}).get("Data", []):
+                raw = item.get("Value") if isinstance(item, dict) else item
+                if raw is None:
+                    continue
+                name = parse_barrier(raw, src)[0]
+                text = name.strip()
+                try:
+                    if text.lower().startswith("0x"):
+                        key, form = int(text, 16) & 0xFFFFFFFF, "hex"
+                        text = "0x%08X" % key
+                    else:
+                        key, form = bin_hash(text), "name"
+                except ValueError:
+                    continue
+                entry = found.setdefault(key, dict(form=form, text=text, races=set()))
+                if form == "hex":          # a race that gives the hash wins: that is the form to call the group by
+                    entry["form"], entry["text"] = "hex", text
+                entry["races"].add(root["Name"])
+    return found
+
+
+RACES_HEADER = ["race", "event_id", "type", "bin", "region", "race_length", "time_limit", "traffic_level",
+                "cop_density", "cops_in_race", "track_record", "boss_race", "gameplay_vault",
+                "num_laps", "checkpoints_visible", "rolling_start", "initial_player_speed", "do_countdown",
+                "n_checkpoints", "n_shortcuts", "n_corners", "n_drafts", "n_barriers", "n_barriers_extra",
+                "has_start", "has_finish", "n_opponents"]
+OBJECTS_HEADER = ["race", "order", "role", "name", "collection", "parent_class", "x", "y", "z", "rotation_deg",
+                  "fwd_x", "fwd_y", "dim_x", "dim_y", "dim_z", "time_bonus", "particle_effect", "flare_spacing",
+                  "effect_source", "spacing_source"]
+BARRIERS_HEADER = ["race", "index", "source", "raw", "group_name", "group_hash", "flip"]
+
+
+def race_fields(vault):
+    """{race name: {field: value}} of the plain values (numbers, short text, flags) of every race record, array and reference fields left out.
+    The race preview shows them and looks the track name label up from the ones that name a track."""
+    out = {}
+    for folder, root in vault.records:
+        d = root.get("Data") or {}
+        if folder.startswith(RACE_BIN_PREFIX) and "EventID" in d and root.get("Name"):
+            out[root["Name"]] = dict((k, v) for k, v in d.items() if isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 60))
+    return out
+
+
+def scan(vault, out, log, rows=None):
+    """Writes the TSV files into out. With rows (a dict) the row lists are also handed back as rows[races|objects|barriers];
+    with out None nothing is written (the race preview reads the races this way)."""
     warn = []
     roots = [(f, r) for f, r in vault.records
              if f.startswith(RACE_BIN_PREFIX) and "EventID" in (r.get("Data") or {})]
@@ -245,19 +301,14 @@ def scan(vault, out, log):
                           counts.get("start", 0), counts.get("finish", 0),
                           len((d.get("Opponents") or {}).get("Data", []))])
 
+    if rows is not None:
+        rows.update(races=race_rows, objects=obj_rows, barriers=bar_rows, warnings=warn)
+    if out is None:
+        return None
     out.mkdir(parents=True, exist_ok=True)
-    write_tsv(out / "races.tsv",
-              ["race", "event_id", "type", "bin", "region", "race_length", "time_limit", "traffic_level",
-               "cop_density", "cops_in_race", "track_record", "boss_race", "gameplay_vault",
-               "num_laps", "checkpoints_visible", "rolling_start", "initial_player_speed", "do_countdown",
-               "n_checkpoints", "n_shortcuts", "n_corners", "n_drafts", "n_barriers", "n_barriers_extra",
-               "has_start", "has_finish", "n_opponents"], race_rows)
-    write_tsv(out / "race_objects.tsv",
-              ["race", "order", "role", "name", "collection", "parent_class", "x", "y", "z", "rotation_deg",
-               "fwd_x", "fwd_y", "dim_x", "dim_y", "dim_z", "time_bonus", "particle_effect", "flare_spacing",
-               "effect_source", "spacing_source"], obj_rows)
-    write_tsv(out / "race_barriers.tsv",
-              ["race", "index", "source", "raw", "group_name", "group_hash", "flip"], bar_rows)
+    write_tsv(out / "races.tsv", RACES_HEADER, race_rows)
+    write_tsv(out / "race_objects.tsv", OBJECTS_HEADER, obj_rows)
+    write_tsv(out / "race_barriers.tsv", BARRIERS_HEADER, bar_rows)
     write_tsv(out / "barrier_groups.tsv",
               ["group_name", "group_hash", "plain_uses", "flip_uses", "n_races", "races"],
               [[n, "0x%08X" % bin_hash(n), g["plain"], g["flips"], len(g["races"]), ",".join(sorted(g["races"]))]
