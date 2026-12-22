@@ -20,6 +20,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
+import race_list_widget
 import race_preview
 import road_lanes
 from common.ui.game_box import GameBox
@@ -57,28 +58,15 @@ class App(tk.Tk):
         for label, var in self.vars.items():
             ttk.Checkbutton(bar, text=label, variable=var, command=self.redraw).pack(side=tk.LEFT, padx=6)
         ttk.Button(bar, text="Fit", command=self.fit).pack(side=tk.LEFT, padx=4)
-        self.names_on, self.language = tk.BooleanVar(value=False), tk.StringVar(value="English")
-        ttk.Checkbutton(bar, text="resolved names", variable=self.names_on, command=self._names_changed).pack(side=tk.LEFT, padx=(14, 4))
-        self.language_box = ttk.Combobox(bar, textvariable=self.language, values=["English"], state="readonly", width=12)
-        self.language_box.pack(side=tk.LEFT)
-        self.language_box.bind("<<ComboboxSelected>>", lambda e: self._names_changed())
         self.status = ttk.Label(self, text="Pick the game folder, then Load races.")
         self.status.pack(fill=tk.X, padx=6)
         body = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         body.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         left = ttk.Frame(body)
         body.add(left, weight=0)
-        top = ttk.Frame(left)
-        top.pack(fill=tk.X)
-        self.kind, self.find = tk.StringVar(value="all"), tk.StringVar()
-        self.kind_box = ttk.Combobox(top, textvariable=self.kind, values=["all"], state="readonly", width=12)
-        self.kind_box.pack(side=tk.LEFT)
-        ttk.Entry(top, textvariable=self.find, width=18).pack(side=tk.LEFT, padx=4)
-        self.kind.trace_add("write", lambda *_: self.refill())
-        self.find.trace_add("write", lambda *_: self.refill())
-        self.list = tk.Listbox(left, width=42, exportselection=False)
-        self.list.pack(fill=tk.BOTH, expand=True, pady=4)
-        self.list.bind("<<ListboxSelect>>", lambda e: self.show_race())
+        self.rlist = race_list_widget.RaceList(left, lambda race: self.show_race(), on_language=self.show_race, width=42)
+        self.rlist.pack(fill=tk.BOTH, expand=True)
+        self.language = self.rlist.language
         self.text = tk.Text(left, width=42, height=14, wrap="word")
         self.text.pack(fill=tk.X)
         self.canvas = tk.Canvas(body, bg=BACKGROUND, highlightthickness=0)
@@ -89,7 +77,6 @@ class App(tk.Tk):
         self.canvas.bind("<Button-4>", lambda e: self.zoom(e.x, e.y, 1.25))
         self.canvas.bind("<Button-5>", lambda e: self.zoom(e.x, e.y, 0.8))
         self.canvas.bind("<Motion>", self._hover)
-        self.shown = []
         self._game_changed()
 
     # ------------------------------------------------------------------------------------------------ loading
@@ -131,14 +118,10 @@ class App(tk.Tk):
         else:
             self.ctx, self.roads = job["ctx"], job["roads"]
             races = self.ctx["data"]["races"]
-            self.kind_box.configure(values=["all"] + sorted(set(str(r["type"]) for r in races)))
             languages = sorted(self.ctx.get("strings") or [])
-            self.language_box.configure(values=languages or ["English"])
-            if languages and self.language.get() not in languages:
-                self.language.set("English" if "English" in languages else languages[0])
+            self.rlist.set_races(races, self.ctx.get("strings"))
             self.status.configure(text="%d races, %d road segments, %s" % (len(races), len(self.roads), self.ctx.get("strings_note") or
                                                                            ("%d languages" % len(languages) if languages else "no language strings")))
-            self.refill()
             self.done = None
             self.fit()
 
@@ -150,30 +133,6 @@ class App(tk.Tk):
             if c is not None and len(c) > 1:
                 out.append(([(float(p[0]), float(p[1])) for p in c], si, bool(network.segments[si].flags & road_lanes.FLAG_DECISION)))
         return out
-
-    def refill(self):
-        if self.ctx is None:
-            return
-        self.shown = [r for r in self.ctx["data"]["races"]
-                      if (self.kind.get() == "all" or str(r["type"]) == self.kind.get()) and self.find.get().lower() in str(r["race"]).lower()]
-        self.list.delete(0, tk.END)
-        for r in self.shown:
-            self.list.insert(tk.END, "%s   %s   %s" % (self._title(r), r["type"], r["region"]))
-
-    def _title(self, race):
-        """The race id, or with resolved names the in-game track name followed by the id (the id when the game has no string)."""
-        if self.names_on.get() and self.ctx is not None:
-            name = race_preview.display_name(race, (self.ctx.get("strings") or {}).get(self.language.get(), {}))[0]
-            if name:
-                return "%s  [%s]" % (name, str(race["race"]).split("/")[-1])
-        return race["race"]
-
-    def _names_changed(self):
-        keep = self.shown[self.list.curselection()[0]]["race"] if self.list.curselection() else None
-        self.refill()
-        if keep in [r["race"] for r in self.shown]:
-            self.list.selection_set([r["race"] for r in self.shown].index(keep))
-            self.show_race()
 
     # ------------------------------------------------------------------------------------------------ drawing
     def _xy(self, x, y):
@@ -250,10 +209,10 @@ class App(tk.Tk):
             c.create_text(px + 8, py - 8, text=o["name"], fill=colour, anchor="sw", font=("TkDefaultFont", 8))
 
     def show_race(self):
-        sel = self.list.curselection()
-        if not sel or self.ctx is None:
+        race = self.rlist.current()
+        if race is None or self.ctx is None:
             return
-        name = self.shown[sel[0]]["race"]
+        name = race["race"]
         self.status.configure(text="routing %s ..." % name)
         self.update_idletasks()
         try:

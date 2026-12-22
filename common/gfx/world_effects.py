@@ -90,7 +90,11 @@ class Definitions(object):
             out = []
             row = self.db.find("emittergroup", group_hash) if self.db is not None else None
             if row is None:
-                self.missing.add(group_hash)
+                data = self.db.find("emitterdata", group_hash) if self.db is not None else None
+                if data is None:
+                    self.missing.add(group_hash)
+                else:
+                    out.append(_fields(data))               # a single emitter used by its own name (the event marker effects)
             else:
                 emitters = _fields(row).get("emitters") or {}
                 for e in (emitters.get("Data", []) if isinstance(emitters, dict) else emitters):
@@ -189,3 +193,69 @@ def global_textures(game_root):
                 for t in pack.textures():
                     out.setdefault(t.key, t)
     return out
+
+
+_INDEX = {}         # game root -> {texture hash: path} of the BUN / LZC files of GLOBAL and FRONTEND, made on the first hash GLOBALB lacks
+INDEX_DIRS = ("global", "frontend")
+
+
+def _texture_files(game_root):
+    from ..game.folder import GameFolder
+    folder = GameFolder(game_root, "CARBON")
+    for d in INDEX_DIRS:
+        base = folder.path(d)
+        if base and os.path.isdir(base):
+            for name in sorted(os.listdir(base)):
+                if name.lower().endswith((".bun", ".lzc")):
+                    yield os.path.join(base, name)
+
+
+def _read_packs(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if pk.packer(data[:24]):
+        data = pk.unpack(data)
+    return tpk.find(data)
+
+
+def find_texture(game_root, key):
+    """The tpk Texture of a hash that GLOBALB does not hold, from the other BUN / LZC files of GLOBAL and FRONTEND (None when no file has it)."""
+    index = _INDEX.get(game_root)
+    if index is None:
+        index = _INDEX[game_root] = {}
+        for path in _texture_files(game_root):
+            try:
+                for pack in _read_packs(path):
+                    for t in pack.textures():
+                        index.setdefault(t.key, path)
+            except Exception:
+                continue
+    path = index.get(key)
+    if path is None:
+        return None
+    for pack in _read_packs(path):
+        for t in pack.textures():
+            if t.key == key:
+                return t
+    return None
+
+
+class LazyTextures(dict):
+    """GLOBALB's textures; a hash it does not hold is looked up once in the other files (the icons of the event markers live elsewhere)."""
+
+    def __init__(self, base, game_root):
+        dict.__init__(self, base)
+        self.root = game_root
+        self.tried = set()
+
+    def __contains__(self, key):
+        if dict.__contains__(self, key):
+            return True
+        if key in self.tried or not isinstance(key, int) or key <= 0:
+            return False
+        self.tried.add(key)
+        t = find_texture(self.root, key)
+        if t is not None:
+            self[key] = t
+        return t is not None
+

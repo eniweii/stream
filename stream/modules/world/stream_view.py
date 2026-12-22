@@ -196,6 +196,11 @@ class StreamView(ttk.Frame):
         self.race_names, self.race_language = tk.BooleanVar(value=False), tk.StringVar(value="English")
         ttk.Checkbutton(over, text="Race preview", variable=self.race_on, command=self.race_toggled).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(over, text="Races...", command=self.show_races).pack(side=tk.LEFT, padx=(0, 10))
+        self.markers_on, self.marker_ring = tk.BooleanVar(value=False), tk.StringVar(value="(no ring)")
+        ttk.Checkbutton(over, text="Event markers", variable=self.markers_on, command=self.overlays_changed).pack(side=tk.LEFT, padx=(0, 4))
+        self.marker_ring_box = ttk.Combobox(over, textvariable=self.marker_ring, values=["(no ring)"], state="readonly", width=24)
+        self.marker_ring_box.pack(side=tk.LEFT, padx=(0, 10))
+        self.marker_ring_box.bind("<<ComboboxSelected>>", lambda e: self.overlays_changed())
         self.light_dist_var = tk.IntVar(value=250)
         ttk.Label(over, text="Light distance").pack(side=tk.LEFT)
         sp = ttk.Spinbox(over, textvariable=self.light_dist_var, width=5, from_=25, to=5000, increment=25, command=self.send_options)
@@ -431,6 +436,7 @@ class StreamView(ttk.Frame):
         return dict(lanes=(bool(self.decision_on.get()), bool(self.notraffic_on.get()), fill) if self.lanes_on.get() else None,
                     collision=(fill,) if self.collision_on.get() else None,
                     collision_groups=(fill, groups) if self.groups_on.get() else None,
+                    markers=((self.marker_ring.get(), fill) if self.markers_on.get() else None),
                     race=((self._race_name, bool(self.race_shortcuts.get()), bool(self.race_route.get()), bool(self.race_barriers.get()), fill, self.race_language.get())
                           if self.race_on.get() and self._race_name else None))
 
@@ -464,6 +470,9 @@ class StreamView(ttk.Frame):
                 note = "race data not read (%s: %s)" % (type(exc).__name__, str(exc)[:60])
             ov["links"] = overlays.barrier_links(groups, ov["packs"], calls)
             ov["links_note"] = note
+        elif what == "markers" and "markers" not in ov:
+            import event_marker_layer
+            ov["markers"] = event_marker_layer.load(game)
         elif what == "races" and "races" not in ov:
             import race_preview
             ov["races"] = race_preview.load_races(game=game)
@@ -508,7 +517,12 @@ class StreamView(ttk.Frame):
                     self._race_report, self._race_start = job["report"], job["start"]
                     self._refresh_race_window()
                 self.engine.world_overlay(job["name"], job["data"], self.view.owner)
-                self._ov_note = ""
+                if job["name"] == "race":
+                    self.engine.world_markers(job.get("flares", []), self.view.owner, "race")
+                if job["name"] == "markers":
+                    self.engine.world_markers(job["placements"], self.view.owner)
+                    self.marker_ring_box.configure(values=["(no ring)"] + job["rings"])
+                self._ov_note = job.get("note", "") if job["name"] == "markers" else ""
                 self._ov_sent[job["name"]] = job["setting"]
                 self._ov_dirty = True
         if self._ov_job is not None or not self._ov_dirty or self.engine is None or not self.path:
@@ -519,6 +533,10 @@ class StreamView(ttk.Frame):
                 continue
             if setting is None:
                 self.engine.world_overlay(name, None, self.view.owner)
+                if name == "markers":
+                    self.engine.world_markers([], self.view.owner)
+                if name == "race":
+                    self.engine.world_markers([], self.view.owner, "race")
                 self._ov_sent[name] = None
                 self.view.redraw()
                 continue
@@ -547,6 +565,23 @@ class StreamView(ttk.Frame):
                     job["data"] = overlays.collision_layer(self._read("packs"), self._read("links"), "groups", setting[1], setting[0])
                 elif name == "race":
                     job["data"], job["report"], job["start"] = self._build_race(setting)
+                    import race_preview
+                    from common.hash.hashing import vlt_hash
+                    races = self._read("races")
+                    objects = races["objects"].get(setting[0], [])
+                    job["flares"] = race_preview.flare_placements(objects, vlt_hash)
+                    race = next((r for r in races["races"] if r["race"] == setting[0]), {})
+                    traps, source = race_preview.speed_traps(race, objects, races.get("positions", {}))
+                    identity = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+                    job["flares"] += [(vlt_hash(race_preview.TRAP_GROUP), at, identity) for at in traps]
+                    job["report"] += "\nflares: %d, speed cameras: %d%s" % (len(job["flares"]) - len(traps), len(traps),
+                                                                          " (%s)" % source if traps else "")
+                elif name == "markers":
+                    import event_marker_layer
+                    got = self._read("markers")
+                    job["rings"], job["note"] = sorted(got["rings"]), got["note"]
+                    job["data"] = event_marker_layer.layer(got["rows"], got["rings"].get(setting[0]), fill=setting[1])
+                    job["placements"] = event_marker_layer.placements(got["rows"])
                 else:
                     self._read(name)
             except Exception as exc:
@@ -574,52 +609,23 @@ class StreamView(ttk.Frame):
         data = self._ov["races"]
         win = self._race_win = tk.Toplevel(self)
         win.title("Races - %d from the game" % len(data["races"]))
-        top = ttk.Frame(win)
-        top.pack(fill=tk.X, padx=6, pady=4)
-        types = ["all"] + sorted(set(str(r["type"]) for r in data["races"]))
-        kind, find = tk.StringVar(value="all"), tk.StringVar()
-        ttk.Label(top, text="Type").pack(side=tk.LEFT)
-        ttk.Combobox(top, textvariable=kind, values=types, state="readonly", width=12).pack(side=tk.LEFT, padx=4)
-        ttk.Label(top, text="Find").pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Entry(top, textvariable=find, width=18).pack(side=tk.LEFT, padx=4)
         body = ttk.Frame(win)
-        body.pack(fill=tk.BOTH, expand=True, padx=6)
-        box = tk.Listbox(body, width=44, height=22, exportselection=False)
-        box.pack(side=tk.LEFT, fill=tk.Y)
+        body.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+
+        def picked(race):
+            self._race_name, self._race_report = race["race"], "building the race ..."
+            self.race_on.set(True)
+            self._refresh_race_window()
+            self.overlays_changed()
+        import race_list_widget
+        rlist = race_list_widget.RaceList(body, picked, on_language=lambda: self.overlays_changed() if self._race_name else None,
+                                          names=self.race_names, language=self.race_language)
+        rlist.pack(side=tk.LEFT, fill=tk.Y)
+        rlist.set_races(data["races"], self._ov.get("strings"))
+        rlist.select(self._race_name)
         text = tk.Text(body, width=64, height=22, wrap="word")
         text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0))
         self._race_text = text
-        shown = []
-
-        def refill(*_):
-            box.delete(0, tk.END)
-            shown[:] = [r for r in data["races"] if (kind.get() == "all" or str(r["type"]) == kind.get()) and find.get().lower() in str(r["race"]).lower()]
-            strings = (self._ov.get("strings") or {}).get(self.race_language.get(), {})
-            for r in shown:
-                name = race_preview.display_name(r, strings)[0] if self.race_names.get() else None
-                box.insert(tk.END, "%s   %s   %s" % ("%s  [%s]" % (name, str(r["race"]).split("/")[-1]) if name else r["race"], r["type"], r["region"]))
-            if self._race_name in [r["race"] for r in shown]:
-                box.selection_set([r["race"] for r in shown].index(self._race_name))
-        import race_preview
-        names = ttk.Checkbutton(top, text="Resolved names", variable=self.race_names, command=refill)
-        names.pack(side=tk.LEFT, padx=(12, 4))
-        languages = sorted(self._ov.get("strings") or []) or ["English"]
-        if self.race_language.get() not in languages:
-            self.race_language.set("English" if "English" in languages else languages[0])
-        lang = ttk.Combobox(top, textvariable=self.race_language, values=languages, state="readonly", width=12)
-        lang.pack(side=tk.LEFT)
-        lang.bind("<<ComboboxSelected>>", lambda e: (refill(), self.overlays_changed() if self._race_name else None))
-        kind.trace_add("write", refill)
-        find.trace_add("write", refill)
-
-        def picked(_event=None):
-            sel = box.curselection()
-            if sel:
-                self._race_name, self._race_report = shown[sel[0]]["race"], "building the race ..."
-                self.race_on.set(True)
-                self._refresh_race_window()
-                self.overlays_changed()
-        box.bind("<<ListboxSelect>>", picked)
         bottom = ttk.Frame(win)
         bottom.pack(fill=tk.X, padx=6, pady=4)
         for label, var in (("Show race", self.race_on), ("Route with shortcuts", self.race_shortcuts), ("Route", self.race_route), ("Barrier walls", self.race_barriers)):
@@ -634,7 +640,6 @@ class StreamView(ttk.Frame):
                 self.draw_position()
                 self.view.redraw()
         ttk.Button(bottom, text="Go to start", command=go_start).pack(side=tk.LEFT, padx=4)
-        refill()
         self._refresh_race_window()
 
     def _refresh_race_window(self):
@@ -732,6 +737,8 @@ class StreamView(ttk.Frame):
                 tm.get("groups", 0), tm.get("effects", 0), tm.get("decode", 0), tm.get("decodes", 0), tm["add"], tm["adds"], tm["record"], tm["records"])
         if state.get("hidden_movers"):
             text += " - " + state["hidden_movers"]
+        if state.get("geometry_note"):
+            text += " - " + state["geometry_note"]
         if state.get("effect_note"):
             text += " - " + state["effect_note"]
         text += " - " + self.shader_text

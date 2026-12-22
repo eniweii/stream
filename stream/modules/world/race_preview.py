@@ -53,14 +53,24 @@ def _group(headers, rows, key="race"):
     return out
 
 
+def attach_fields(race_scan, vault, races):
+    """race["fields"]: the race record's own fields (LocalizationTag gives the in-game track name). Both loaders go through this."""
+    fields = race_scan.race_fields(vault)
+    for race in races:
+        race["fields"] = fields.get(race["race"], {})
+
+
 def load_races(game=None, scan_folder=None):
     """dict(races=[row dicts], objects={race: [row dicts in route order]}, barriers={race: [row dicts]}) from the game's attribute
     bins (game folder) or from the race scan files (scan_folder). Row keys are the TSV column names (race_scan.*_HEADER)."""
     import race_scan
     if game:
         rows = {}
-        race_scan.scan(race_scan.Vault.from_game_files(game), None, lambda *_: None, rows)
+        vault = race_scan.Vault.from_game_files(game)
+        race_scan.scan(vault, None, lambda *_: None, rows)
         races = [dict(zip(race_scan.RACES_HEADER, r)) for r in rows["races"]]
+        attach_fields(race_scan, vault, races)
+        positions = record_positions(race_scan, vault)
         objects = _group(race_scan.OBJECTS_HEADER, rows["objects"])
         barriers = _group(race_scan.BARRIERS_HEADER, rows["barriers"])
     else:
@@ -73,7 +83,7 @@ def load_races(game=None, scan_folder=None):
         barriers = _group(t[0], t[1:])
     for rows in objects.values():
         rows.sort(key=lambda d: int(d["order"]))
-    return dict(races=races, objects=objects, barriers=barriers)
+    return dict(races=races, objects=objects, barriers=barriers, positions=positions if game else {})
 
 
 def race_groups(barrier_rows, links):
@@ -444,9 +454,7 @@ def load_context(game_root, region_path, stream_path, log=lambda *_: None):
     for objs in data["objects"].values():
         objs.sort(key=lambda d: int(d["order"]))
     calls = race_scan.barrier_calls(vault)
-    fields = race_scan.race_fields(vault)
-    for race in data["races"]:
-        race["fields"] = fields.get(race["race"], {})
+    attach_fields(race_scan, vault, data["races"])
     log("reading the roads ...")
     with open(region_path, "rb") as f:
         raw = f.read()
@@ -644,3 +652,59 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+TRAP_GROUP = "fxgame_speedcam"      # icon type 16 of the game's icon table
+
+
+def flare_placements(objects, key_of):
+    """[(group key, (x, y, z), rotation rows)] for every race object with a ParticleEffect and a FlareSpacing (time bonus checkpoints, finish
+    lines): two flares, FlareSpacing to the left and to the right of the gate centre, across the direction of travel (4 m a lane: a spacing of 8
+    puts them at the road edges of a four lane road). key_of turns the effect name into the emitter group key."""
+    out = []
+    identity = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    for o in objects:
+        effect = str(o.get("particle_effect") or "")
+        x, y, z = _num(o.get("x")), _num(o.get("y")), _num(o.get("z"))
+        spacing, fx, fy = _num(o.get("flare_spacing")), _num(o.get("fwd_x")), _num(o.get("fwd_y"))
+        if not effect or None in (x, y, z, spacing, fx, fy):
+            continue
+        n = math.hypot(fx, fy)
+        if n < 1e-6 or spacing <= 0:
+            continue
+        rx, ry = fy / n, -fx / n
+        for side in (-1.0, 1.0):
+            out.append((key_of(effect), (x + rx * spacing * side, y + ry * spacing * side, z), identity))
+    return out
+
+
+def speed_traps(race, objects, records):
+    """([(x, y, z)], source) of a race's speed traps: the records the race record lists in a field named after traps; without such a field, a
+    speed trap race's own checkpoints and finish line. records: {record name: (x, y, z)}."""
+    found = []
+    for key, value in (race.get("fields") or {}).items():
+        if "trap" not in str(key).lower():
+            continue
+        for item in value if isinstance(value, (list, tuple)) else [value]:
+            name = item.get("CollectionKey") if isinstance(item, dict) else item
+            if isinstance(name, str) and name in records:
+                found.append(records[name])
+    if found:
+        return found, "the race record's trap list"
+    if str(race.get("type")) == "speedtraprace":
+        for o in objects:
+            xyz = (_num(o.get("x")), _num(o.get("y")), _num(o.get("z")))
+            if o.get("role") in ("checkpoint", "finish") and None not in xyz:
+                found.append(xyz)
+        return found, "the checkpoints of the speed trap race"
+    return [], ""
+
+
+def record_positions(race_scan, vault):
+    """{record name: (x, y, z)} of every gameplay record with a Position."""
+    out = {}
+    for _folder, rec in vault.records:
+        xyz = race_scan.vec(vault.resolve(rec, "Position")[0])
+        if rec.get("Name") and None not in xyz and "" not in xyz:
+            out[rec["Name"]] = tuple(float(v) for v in xyz)
+    return out

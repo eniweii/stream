@@ -79,7 +79,7 @@ class Session(object):
         except Exception as exc:
             notes.append("no emitter / flare definitions (%s)" % str(exc)[:80])
         try:
-            textures = world_effects.global_textures(self.game_root)
+            textures = world_effects.LazyTextures(world_effects.global_textures(self.game_root), self.game_root)
             if not textures:
                 notes.append("no GLOBAL/GLOBALB textures: effects use soft dots")
         except Exception as exc:
@@ -187,6 +187,7 @@ class Session(object):
                 changed = True
             if self.effect_data is not None:
                 self.gpu.sprites.defs, self.gpu.sprites.globals = self.effect_data
+                self.gpu.sprites.game_root = self.game_root
                 self.effect_data = None
                 changed = True
         if section is not None:
@@ -253,6 +254,6 @@ class Session(object):
                     instances=sum(s.drawn for s in loaded), triangles=sum(s.triangles for s in loaded),
                     draws=sum(s.draws for s in loaded), solids=len(g.meshes), textures=len(g.textures),
                     ground=self.ground(), notes=(g.shader_notes + [n for s in loaded for n in s.data.notes])[:20], effects=sorted(g.effects),
-                    sprites=dict(g.sprites.counts), emitters=sum(len(s.data.triggers) for s in loaded),
+                    sprites=dict(g.sprites.counts), geometry_note=g.sprites.geometry_note, emitters=sum(len(s.data.triggers) for s in loaded),
                     lights=sum(len(s.data.lights) for s in loaded), overlay=g.overlay.counts(), effect_note=self.effect_note, animated=g.sprites.animated(), moving=g.moving_count(), live=g.live_count(), picked=self.picked, skies=sorted(g.env_keys), timing=dict(g.timing),
                     hidden_movers=g.hidden_movers(), error="")

@@ -21,6 +21,8 @@ COMPONENTS = [
     ]),
     ("races", "Races", "Race events from the attribute bins", [
         ("race_scan", "races/race_scan.py", "cli", "{folder}"),
+        ("event_markers (race, car lot, safehouse markers)", "races/event_markers.py", "cli", "{folder}"),
+        ("exe_icon_table (event icon effect groups of the exe)", "races/exe_icon_table.py", "cli", "{folder}"),
         ("race_preview (race list and report)", "world/race_preview.py", "cli", "{folder}"),
     ]),
     ("zones", "Zones", "Sound and gameplay zones", [

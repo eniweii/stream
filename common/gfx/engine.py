@@ -130,6 +130,11 @@ class _GpuBackend(object):
             elif what == "overlay":
                 self.worlds[owner].gpu.overlay.set(*args)
                 self.worlds[owner].revision += 1
+            elif what == "markers":
+                sprites = self.worlds[owner].gpu.sprites
+                sprites.extra_sets[args[1]] = list(args[0])
+                sprites.extra = [p for placed in sprites.extra_sets.values() for p in placed]
+                self.worlds[owner].revision += 1
             else:
                 self.worlds[owner].gpu.set_options(args[0])
                 self.worlds[owner].revision += 1
@@ -420,6 +425,10 @@ class Engine(object):
     def world_overlay(self, name, data, owner=0):
         """A line layer of the world (common/gfx/world_overlay.LINE vertices, two per line); None removes the layer."""
         self._send(("world", owner, "overlay", (name, data)))
+
+    def world_markers(self, placements, owner=0, name="markers"):
+        """Emitter placements [(vlt hash of an effect name, (x, y, z), 3 rotation rows)] drawn besides those of the sections; [] removes them."""
+        self._send(("world", owner, "markers", (list(placements), name)))
 
     # ------------------------------------------------------------------------------------- frames
     def request(self, cam, w, h, mode="textured", shading="smooth", fast=False, scale=1.0, owner=0):

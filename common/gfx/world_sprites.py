@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from ..tracks.effects import FLARE_UNIDIRECTIONAL
-from . import world_data, world_effects as fx, world_overlay
+from . import world_data, world_effects as fx, world_geometry, world_overlay
 
 SHADER = """
 struct View { view_proj : mat4x4<f32>, right : vec4<f32>, up : vec4<f32> };
@@ -84,6 +84,12 @@ class Sprites(object):
         self.textures = {}          # hash -> dict like WorldGpu._texture, for textures that only GLOBAL holds (None: not found)
         self.globals = {}           # hash -> tpk Texture
         self.defs = fx.Definitions(None)
+        self.game_root = None       # set by the session: where the emitted solids (rings) are read from
+        self._solids, self._geometry_shown = None, False
+        self._geo = dict(layers=set(), drawn=0, missing=set(), odd=None)
+        self.geometry_note = ""             # what the emitted geometry did (for the status line): layers, particles drawn, solids that were not found
+        self.extra_sets = {}        # name -> placements, self.extra is all of them
+        self.extra = []             # [(group hash, position, rotation rows)] sent by the viewer (event markers), drawn with or without Emitters
         self.buffer = None
         self.buffer_size = 0
         self.counts = dict(flares=0, particles=0, lights=0)
@@ -177,7 +183,10 @@ class Sprites(object):
         for s in sections:
             for group, pos, rows in s.data.triggers:
                 groups.setdefault(group, []).append((pos, rows))
+        for group, pos, rows in self.extra:
+            groups.setdefault(group, []).append((pos, rows))
         budget = fx.MAX_SPRITES
+        geo = []
         for group, placed in groups.items():
             origins = np.array([p for p, _r in placed], float)
             rotations = np.array([r for _p, r in placed], float)
@@ -193,6 +202,27 @@ class Sprites(object):
                 pos, half, colour, angle, age = pos[:budget], half[:budget], colour[:budget], angle[:budget], age[:budget]
                 budget -= len(pos)
                 self.counts["particles"] += len(pos)
+                gkey = world_geometry.geometry_key(f)
+                if gkey is None and self._geo["odd"] is None:
+                    self._geo["odd"] = world_geometry.odd_value(f)
+                if gkey is not None:                                       # a ring (a solid) instead of a sprite: drawn in the overlay layer "emitted geometry"
+                    if self._solids is None:
+                        self._solids = world_geometry.Solids(self.game_root)
+                    template = self._solids.get(gkey)
+                    constraint = f.get("axisconstraint")
+                    label = "%s (%s)" % (template[2] if template is not None else "0x%08x" % gkey, str(constraint).replace("CONSTRAIN_PARTICLE_", ""))
+                    self._geo["layers"].add(label)
+                    if template is not None:
+                        geo.append(world_geometry.instances(template, pos, half * 2.0, colour, angle, t=t))
+                        self._geo["drawn"] += len(pos)
+                    else:
+                        self._geo["missing"].add(label)
+                    continue
+                if f.get("renderlinked"):                       # a ribbon through the particles instead of one sprite each
+                    strip = world_geometry.ribbons(pos, half, colour, age, int(near.sum()), eye)
+                    if len(strip[0]):
+                        geo.append(strip)
+                        continue
                 tex = f.get("texture") or {}
                 key = tex.get("mEnum") if isinstance(tex, dict) else None
                 key = key if isinstance(key, int) and key else DOT
@@ -205,6 +235,26 @@ class Sprites(object):
                         frame = (age * float(anim.get("FPS", 0) or 0)).astype(int) % (nx * ny)
                         uv = np.stack([(frame % nx) / nx, (frame // nx) / ny, np.full(len(pos), 1.0 / nx), np.full(len(pos), 1.0 / ny)], axis=1)
                 out.append((key, self.texture(key).get("blend") == 2, pos, half, colour, uv, angle))
+        self._push_geometry(geo)
+        g = self._geo
+        if g["layers"] or g["odd"]:
+            self.geometry_note = "emitted geometry: %s, %d particles drawn%s%s%s" % (
+                ", ".join(sorted(g["layers"])) or "none read", g["drawn"],
+                ", NOT in GLOBALB: " + " ".join(sorted(g["missing"])) if g["missing"] else "",
+                ", solids read: %d" % len(self._solids.cache or {}) if self._solids is not None and self._solids.cache is not None else "",
+                (", reading failed: " + self._solids.error if self._solids is not None and self._solids.error else "") +
+                (", unread GeometryEmission: " + g["odd"] if g["odd"] else ""))
+        g["drawn"] = 0
+
+    def _push_geometry(self, geo):
+        if geo:
+            pos = np.concatenate([g[0] for g in geo]).astype(np.float32)
+            col = np.concatenate([g[1] for g in geo]).astype(np.float32)
+            self.world.overlay.set("emitted geometry", (None, world_overlay.pack(pos, col)))
+            self._geometry_shown = True
+        elif self._geometry_shown:
+            self.world.overlay.set("emitted geometry", None)
+            self._geometry_shown = False
 
     _sphere_key = "unset"
 
@@ -281,7 +331,7 @@ class Sprites(object):
     # ------------------------------------------------------------------------------------- frame
     def animated(self):
         o = self.world.options
-        return (o["emitters"] and self.counts["particles"] > 0) or (o["flares"] and self.counts["flares"] > 0)
+        return ((o["emitters"] or bool(self.extra)) and self.counts["particles"] > 0) or (o["flares"] and self.counts["flares"] > 0)
 
     def draw(self, rp, cam, view_proj, sections):
         o, d, w = self.world.options, self.world.device, self.wgpu
@@ -291,8 +341,10 @@ class Sprites(object):
         out = []
         if o["flares"]:
             self._flares(out, sections, eye, forward, t)
-        if o["emitters"]:
-            self._particles(out, sections, eye, t)
+        if o["emitters"] or self.extra:
+            self._particles(out, sections if o["emitters"] else [], eye, t)
+        else:
+            self._push_geometry([])
         if o["lights"]:
             self._lights(out, sections, eye)
         self._light_spheres(sections, eye if o["lights"] else None)
