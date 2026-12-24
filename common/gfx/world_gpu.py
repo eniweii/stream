@@ -354,6 +354,55 @@ class WorldGpu(object):
         group = dev.create_bind_group(layout=self.r.t_layout, entries=[dict(binding=0, resource=view), dict(binding=1, resource=self.r.sampler)])
         return dict(group=group, view=view, name=d.get("name", ""), usage=d["usage"], blend=d.get("blend", 0), scroll=d.get("scroll"), owners=set(), nbytes=total)
 
+    def add_textures(self, found, owner):
+        """found: {hash: world_data texture dict}. Uploaded once and kept while the world is open."""
+        for h, d in found.items():
+            if h not in self.textures:
+                t = self._texture(d)
+                if t is None:
+                    continue
+                self.textures[h] = t
+            self.textures[h]["owners"].add(owner)
+
+    def describe(self, part):
+        """How a part of an emitted solid is drawn, for the status line."""
+        tex_hash, _i0, _ni, effect, _normal = part
+        t = self.textures.get(tex_hash)
+        return "effect %d (%s shader), %s%s" % (effect, "game" if effect in self.effects else "plain", _kind(effect, t),
+                                                "" if t is not None else ", texture missing")
+
+    def draw_emitted(self, rp, batches, t):
+        """Emitted solids and ribbons: [(vertices, indices, parts)] already in world space, through the same pipelines as the world's
+        materials (effect -1 = the plain shader with a particle texture)."""
+        if not batches:
+            return
+        w, dev = self.wgpu, self.device
+        same = dev.create_buffer_with_data(data=np.eye(3, 4, dtype=np.float32).tobytes(), usage=w.BufferUsage.VERTEX)
+        for verts, indices, parts in batches:
+            vbuf = dev.create_buffer_with_data(data=verts.tobytes(), usage=w.BufferUsage.VERTEX)
+            ibuf = dev.create_buffer_with_data(data=indices.tobytes(), usage=w.BufferUsage.INDEX)
+            for tex_hash, i0, ni, effect, normal in parts:
+                tex = self.sprites.texture(tex_hash) if effect < 0 else self.textures.get(tex_hash)
+                kind = _kind(effect, tex)
+                e = self.effects.get(effect) if self.view_mode == "textured" else None
+                scroll = (tex or {}).get("scroll")
+                if e is not None:
+                    pipe = e["pipes"][kind]
+                    groups = (e["frame"], self._material(effect, tex_hash, normal),
+                              e["constants"] if scroll is None else self._scroll_group(effect, tex_hash, scroll, t, e))
+                else:
+                    pipe = self.builtin[kind]
+                    groups = (self.g_group if scroll is None else self._scroll_group(-1, tex_hash, scroll, t, None),
+                              tex["group"] if tex else self.r.default_group[0], None)
+                rp.set_pipeline(pipe)
+                for slot, group in enumerate(groups):
+                    if group is not None:
+                        rp.set_bind_group(slot, group)
+                rp.set_vertex_buffer(0, vbuf)
+                rp.set_vertex_buffer(1, same)
+                rp.set_index_buffer(ibuf, "uint32")
+                rp.draw_indexed(ni, 1, i0, 0, 0)
+
     def set_environment(self, found):
         """found: world_env.scan(). The sky textures, ready to be chosen."""
         for name, (key, d, _where) in found.items():

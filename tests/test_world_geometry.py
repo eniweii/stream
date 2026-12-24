@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 import _paths  # noqa: F401
-from common.gfx import world_geometry as wg
+from common.gfx import world_data, world_geometry as wg
 
 
 class Names(unittest.TestCase):
@@ -32,42 +32,67 @@ class Odd(unittest.TestCase):
         self.assertIsNone(wg.odd_value({"geometryemission": {"mEnum": 713373265, "mIndex": 15}}))
 
 
+def quad_template(name="FX_MARKER_RING_GREEN"):
+    """A solid with one material: the world's vertex format, four corners, two triangles."""
+    quad = np.array([[1.0, 0, 0], [-1.0, 0, 0], [0, 1.0, 0], [0, -1.0, 0.5]])
+    tris = np.array([[0, 2, 1], [1, 2, 3]])
+    verts = np.zeros(4, world_data.VERTEX)
+    verts["pos"], verts["color"], verts["normal"] = quad, 0xFF808080, (0.0, 0.0, 1.0)
+    return quad, tris, name, (verts, tris.reshape(-1).astype(np.uint32), [(7, 0, 6, 3, None)])
+
+
 class Instances(unittest.TestCase):
-    def setUp(self):
-        quad = np.array([[1.0, 0, 0], [-1.0, 0, 0], [0, 1.0, 0], [0, -1.0, 0.5]])
-        self.template = (quad, np.array([[0, 2, 1], [1, 2, 3]]))
-
     def test_triangles_scaled_moved_and_tinted(self):
-        pos = np.array([[10.0, 20.0, 30.0], [0.0, 0.0, 0.0]])
-        size = np.array([4.0, 2.0])
         colour = np.array([[1.0, 1.0, 1.0, 0.5], [0.5, 0.5, 0.5, 1.0]])
-        v, c = wg.instances(self.template, pos, size, colour, np.zeros(2), "FX_MARKER_RING_GREEN")
-        self.assertEqual(v.shape, (2 * 2 * 3, 3))
-        self.assertEqual(c.shape, (2 * 2 * 3, 4))
-        self.assertAlmostEqual(float(v[0][0]), 10.0 + wg.RING_SCALE * 4.0)     # own size x particle size, marker rings a little smaller
-        self.assertAlmostEqual(float(c[0][3]), 0.5)
+        v, c = wg.instances(quad_template(), np.array([[10.0, 20.0, 30.0], [0.0, 0.0, 0.0]]), np.array([4.0, 2.0]), colour, np.zeros(2))
+        self.assertEqual((v.shape, c.shape), ((12, 3), (12, 4)))
+        self.assertAlmostEqual(float(v[0][0]), 10.0 + wg.RING_SCALE * 4.0)
         self.assertAlmostEqual(float(c[0][1]), 0.9)                    # green tint
-        self.assertAlmostEqual(float(c[6][3]), 1.0)
-
-    def test_angle_spins_about_z(self):
-        v, _c = wg.instances(self.template, np.zeros((1, 3)), np.ones(1), np.ones((1, 4)), np.array([np.pi / 2]), "FX_MARKER_RING_X")
-        self.assertAlmostEqual(float(v[0][0]), 0.0, places=6)
-        self.assertAlmostEqual(float(v[0][1]), wg.RING_SCALE, places=6)
 
     def test_only_marker_rings_spin_and_shrink(self):
         args = (np.zeros((1, 3)), np.ones(1), np.ones((1, 4)), np.zeros(1))
-        ring, _c = wg.instances(self.template, *args, name="FX_MARKER_RING_GREEN", t=0.5)
-        cog, _c = wg.instances(self.template, *args, name="DEBRIS_GEOMETRY_FLARERING_00", t=0.5)
-        self.assertAlmostEqual(float(cog[0][0]), 1.0, places=6)          # still and at its own size, flat
-        self.assertAlmostEqual(float(cog[0][2]), 0.0, places=6)
+        ring = wg.instances(quad_template(), *args, t=0.5)[0]
+        cog = wg.instances(quad_template("DEBRIS_GEOMETRY_FLARERING_00"), *args, t=0.5)[0]
+        np.testing.assert_allclose(cog[0], (1.0, 0.0, 0.0), atol=1e-6)
         self.assertAlmostEqual(float(np.hypot(ring[0][0], ring[0][1])), wg.RING_SCALE, places=6)
         self.assertNotAlmostEqual(float(ring[0][0]), wg.RING_SCALE, places=2)
 
-    def test_texture_light_and_alpha_colour_the_corners(self):
-        texel = np.array([[0.5, 0.5, 0.5, 0.2]] * 4)
-        _v, c = wg.instances(self.template + ("FX_MARKER_RING_GREEN", texel), np.zeros((1, 3)), np.ones(1), np.array([[1.0, 1.0, 1.0, 0.25]]), np.zeros(1))
-        self.assertAlmostEqual(float(c[0][1]), 0.45)                   # green tint 0.9 x texture light 0.5
-        self.assertAlmostEqual(float(c[0][3]), 0.25 * 0.2 * wg.ALPHA_GAIN)
+
+class Shaded(unittest.TestCase):
+    def test_vertex_format_colour_and_one_draw_per_material(self):
+        colour = np.array([[1.0, 0.5, 0.0, 0.25], [1.0, 1.0, 1.0, 0.0]])
+        verts, indices, parts = wg.shaded(quad_template(), np.zeros((2, 3)), np.ones(2), colour, np.zeros(2))
+        self.assertEqual(verts.dtype, world_data.VERTEX)
+        self.assertEqual((len(verts), len(indices)), (8, 12))
+        self.assertEqual(parts, [(7, 0, 12, 3, None)])
+        self.assertEqual(int(indices[6]), 4)                           # the second particle indexes its own vertices
+        bgra = verts["color"].copy().view(np.uint8).reshape(-1, 4)
+        self.assertEqual(list(bgra[0]), [0, 64, 128, int(255 * 0.25 * wg.ALPHA_GAIN)])
+        self.assertEqual(int(bgra[4][3]), 0)
+
+
+class Orbit(unittest.TestCase):
+    def setUp(self):
+        a = np.linspace(0.0, 2.0 * np.pi, 13)[:-1]
+        ring = np.stack([np.cos(a), np.sin(a), np.zeros(12)], axis=1)
+        self.template = (ring, np.array([[i, (i + 1) % 12, (i + 2) % 12] for i in range(12)]), "FX_MARKER_RING_TFK")
+
+    def draw(self, angle, orbit, t=0.0, name=None):
+        n = len(angle)
+        template = self.template[:2] + (name or self.template[2],)
+        return wg.instances(template, np.zeros((n, 3)), np.ones(n), np.ones((n, 4)), np.array(angle), t=t, orbit=orbit)[0]
+
+    def test_tilted_by_the_particle_angle_and_keeps_its_radius(self):
+        v = self.draw([np.pi / 2.0], True)
+        self.assertGreater(np.ptp(v[:, 2]), 1.8 * wg.RING_SCALE)
+        np.testing.assert_allclose(np.linalg.norm(v, axis=1), wg.RING_SCALE)
+
+    def test_swings_with_time(self):
+        self.assertFalse(np.allclose(self.draw([1.0], True, t=0.0), self.draw([1.0], True, t=0.5)))
+
+    def test_flat_without_orbit_and_for_other_solids(self):
+        self.assertTrue(np.allclose(self.draw([1.0], False)[:, 2], 0.0))
+        self.assertTrue(np.allclose(self.draw([1.0], True, name="DEBRIS_GEOMETRY_FLARERING_00")[:, 2], 0.0))
 
 
 class Ribbons(unittest.TestCase):
@@ -76,14 +101,12 @@ class Ribbons(unittest.TestCase):
         self.pos = np.array([[2.0, 0, 0], [0.0, 0, 0], [1.0, 0, 0]])
         self.age = np.array([0.2, 0.0, 0.1])
 
-    def test_particles_are_joined_in_age_order_with_soft_edges(self):
-        v, c = wg.ribbons(self.pos, np.full(3, 0.5), np.ones((3, 4)), self.age, 1, (1.0, 0.0, 10.0))
-        self.assertEqual(len(v), 2 * 4 * 6)                        # two segments, four columns, two triangles each
-        self.assertAlmostEqual(float(v[:, 0].min()), 0.0)
-        self.assertAlmostEqual(float(v[:, 0].max()), 2.0)
-        self.assertAlmostEqual(float(np.abs(v[:, 1]).max()), 0.5)    # as wide as the particle, turned to the camera above
-        self.assertEqual(float(c[:, 3].min()), 0.0)
-        self.assertEqual(float(c[:, 3].max()), 1.0)
+    def test_particles_are_joined_in_age_order(self):
+        v, i = wg.ribbons(self.pos, np.full(3, 0.5), np.ones((3, 4)), self.age, 1, (1.0, 0.0, 10.0))
+        self.assertEqual((len(v), len(i)), (6, 12))                    # two corners per particle, two segments
+        np.testing.assert_allclose(v["pos"][::2, 0], (0.0, 1.0, 2.0))
+        self.assertAlmostEqual(float(np.abs(v["pos"][:, 1]).max()), 0.5)
+        np.testing.assert_allclose(v["uv"][::2, 1], (0.0, 0.5, 1.0))
 
     def test_one_particle_or_a_cut_layer_makes_no_ribbon(self):
         self.assertEqual(len(wg.ribbons(self.pos[:1], np.ones(1), np.ones((1, 4)), self.age[:1], 1, (0, 0, 1))[0]), 0)

@@ -49,6 +49,13 @@ class EventMarkerTests(unittest.TestCase):
         self.assertEqual((r[0], r[2], r[3], r[8], r[9]), ("engage", "race_bin_casino/5_1_1", "circuit", "fxgame_icongrp_circuit", 1))
         self.assertEqual((r[4], r[5], r[6], r[7]), (1, 2, 3, 25.0))
 
+    def test_a_boss_race_takes_the_boss_marker(self):
+        records = [rec("race_bin_b/2_1_1", "circuit", BossRace=True),
+                   rec("engage_triggers/race_bin_b/engage/engage_2_1_1", "engagetrigger", Position=pos(0, 0, 0),
+                       TargetActivity={"CollectionKey": "race_bin_b/2_1_1"})]
+        row = em.scan(Vault(records=records), None, lambda *_: None)[0]
+        self.assertEqual((row[3], row[8], row[10]), ("circuit", em.BOSS_EFFECT, "boss"))
+
     def test_canyon_has_no_free_roam_marker(self):
         r = self.by["engage_3_3_2"]
         self.assertEqual((r[8], r[9]), ("", 0))

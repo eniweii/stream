@@ -56,6 +56,7 @@ RACE_EFFECT = {
     "canyonsprint": ("", "canyon: no free roam marker"),
     "canyondrift": ("", "canyon: no free roam marker"),
 }
+BOSS_EFFECT = "fxgame_icongrp_rivalr"   # a race with BossRace set shows this marker (white star) whatever its type
 # gate template -> (effect group, note)
 GATE_EFFECT = {
     "zone_carlot": ("fxgame_icongrp_lot", ""),
@@ -111,6 +112,8 @@ def scan(vault, out, log, effect_names=None):
             template = race_templates[0] if race_templates else ""
             key = first_match(race_templates, RACE_EFFECT)
             effect, note = RACE_EFFECT[key] if key else ("", "")
+            if effect and race and vault.resolve(race, "BossRace")[0]:
+                effect, note = BOSS_EFFECT, "boss"
             if not race:
                 warn.append("%s: target %r is not in the vault" % (name, target))
             if not key:

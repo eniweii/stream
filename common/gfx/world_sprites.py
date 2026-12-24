@@ -38,6 +38,19 @@ fn fs(i : VOut) -> @location(0) vec4<f32> {
 DOT, RING = -1, -2          # textures made here
 
 
+PARTICLE_AMBIENT = 0.8          # ambient_colour of IDI_PARTICLES_FX (its default)
+MARKER_LIGHT = 2.0              # marker sprites, whole sprite (1.6 in all): fitted to game screenshots, not read from the game
+
+
+def particle_fx(colour, gain=1.0):
+    """The colour maths of IDI_PARTICLES_FX (fuzzz / no_fuzzz), which the game draws emitter particles with: the vertex shader doubles the
+    vertex colour and alpha (saturated), the pixel shader multiplies the texture by it and by the light: ambient, plus the scene lights and a
+    highlight from the normal map, both left out (their values only exist while the game runs). Constant over a sprite, so done here."""
+    out = np.clip(np.asarray(colour, float) * 2.0, 0.0, 1.0)
+    out[:, :3] *= PARTICLE_AMBIENT * gain                   # may pass 1: it clips per texel on screen, so a white outline clips and a grey fill keeps its hue
+    return out
+
+
 _SPHERE = []
 
 
@@ -86,7 +99,8 @@ class Sprites(object):
         self.defs = fx.Definitions(None)
         self.game_root = None       # set by the session: where the emitted solids (rings) are read from
         self._solids, self._geometry_shown = None, False
-        self._geo = dict(layers=set(), drawn=0, missing=set(), odd=None)
+        self._geo = dict(layers=set(), drawn=0, missing=set(), odd=None, materials=set())
+        self._emitted = []          # [(vertices, indices, parts)] of this frame, drawn by WorldGpu.draw_emitted
         self.geometry_note = ""             # what the emitted geometry did (for the status line): layers, particles drawn, solids that were not found
         self.extra_sets = {}        # name -> placements, self.extra is all of them
         self.extra = []             # [(group hash, position, rotation rows)] sent by the viewer (event markers), drawn with or without Emitters
@@ -205,7 +219,7 @@ class Sprites(object):
                 gkey = world_geometry.geometry_key(f)
                 if gkey is None and self._geo["odd"] is None:
                     self._geo["odd"] = world_geometry.odd_value(f)
-                if gkey is not None:                                       # a ring (a solid) instead of a sprite: drawn in the overlay layer "emitted geometry"
+                if gkey is not None:                                       # a ring (a solid) instead of a sprite
                     if self._solids is None:
                         self._solids = world_geometry.Solids(self.game_root)
                     template = self._solids.get(gkey)
@@ -213,19 +227,27 @@ class Sprites(object):
                     label = "%s (%s)" % (template[2] if template is not None else "0x%08x" % gkey, str(constraint).replace("CONSTRAIN_PARTICLE_", ""))
                     self._geo["layers"].add(label)
                     if template is not None:
-                        geo.append(world_geometry.instances(template, pos, half * 2.0, colour, angle, t=t))
+                        orbit = fx._num(f, "InitialAngleRange") != 0
+                        if template[3] is not None:
+                            self.world.add_textures(self._solids.textures, "emitted")
+                            self._emitted.append(world_geometry.shaded(template, pos, half * 2.0, colour, angle, t=t, orbit=orbit))
+                            self._geo["materials"].update(self.world.describe(part) for part in template[3][2])
+                        else:
+                            geo.append(world_geometry.instances(template, pos, half * 2.0, colour, angle, t=t, orbit=orbit))
                         self._geo["drawn"] += len(pos)
                     else:
                         self._geo["missing"].add(label)
                     continue
-                if f.get("renderlinked"):                       # a ribbon through the particles instead of one sprite each
-                    strip = world_geometry.ribbons(pos, half, colour, age, int(near.sum()), eye)
-                    if len(strip[0]):
-                        geo.append(strip)
-                        continue
+                marker = str(f.get("collectionname", "")).startswith("fxgame_icon")
+                colour = particle_fx(colour, MARKER_LIGHT if marker else 1.0)      # sprites and ribbons (the rings have their own material)
                 tex = f.get("texture") or {}
                 key = tex.get("mEnum") if isinstance(tex, dict) else None
                 key = key if isinstance(key, int) and key else DOT
+                if f.get("renderlinked"):                       # a ribbon through the particles instead of one sprite each
+                    verts, indices = world_geometry.ribbons(pos, half, colour, age, int(near.sum()), eye)
+                    if len(indices):
+                        self._emitted.append((verts, indices, [(key, 0, len(indices), -1, None)]))
+                        continue
                 anim = f.get("textureanimation") or {}
                 uv = np.tile((0.0, 0.0, 1.0, 1.0), (len(pos), 1))
                 grid = str(anim.get("AnimType", "")).lower().rsplit("x", 1) if isinstance(anim, dict) else []
@@ -243,7 +265,8 @@ class Sprites(object):
                 ", NOT in GLOBALB: " + " ".join(sorted(g["missing"])) if g["missing"] else "",
                 ", solids read: %d" % len(self._solids.cache or {}) if self._solids is not None and self._solids.cache is not None else "",
                 (", reading failed: " + self._solids.error if self._solids is not None and self._solids.error else "") +
-                (", unread GeometryEmission: " + g["odd"] if g["odd"] else ""))
+                (", unread GeometryEmission: " + g["odd"] if g["odd"] else "") +
+                (", materials: " + "; ".join(sorted(g["materials"])) if g["materials"] else ""))
         g["drawn"] = 0
 
     def _push_geometry(self, geo):
@@ -339,6 +362,7 @@ class Sprites(object):
         t = time.time() - self.started
         self.counts = dict(flares=0, particles=0, lights=0)
         out = []
+        self._emitted = []
         if o["flares"]:
             self._flares(out, sections, eye, forward, t)
         if o["emitters"] or self.extra:
@@ -348,6 +372,7 @@ class Sprites(object):
         if o["lights"]:
             self._lights(out, sections, eye)
         self._light_spheres(sections, eye if o["lights"] else None)
+        self.world.draw_emitted(rp, self._emitted, t)
         if not out:
             return
         total = sum(len(x[2]) for x in out)

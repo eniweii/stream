@@ -1,6 +1,6 @@
 """Emitted geometry: an emitter layer whose GeometryEmission names a solid (EmittedGeo_FX_MARKER_RING_YELLOW) spawns that solid, not a sprite.
 The event marker groups use it for the rings that orbit the star and run along the ground. The solids are in GLOBAL/GLOBALB; a particle is
-drawn as the solid scaled to the particle size, flat in the XY plane (the layers' axis constraint), tinted by the emitter colour."""
+drawn as the solid scaled to the particle size, with its own material, shader and texture, modulated by the emitter colour."""
 import os
 import struct
 
@@ -10,7 +10,7 @@ from ..chunk.find import find_chunks
 from ..mpk import solids as solids_reader
 from ..hash.hashing import bin_hash
 from ..pack import unpack as pk
-from . import solids_mesh
+from . import solids_mesh, world_data
 
 PREFIX = "EmittedGeo_"
 SOLID_LIST = 0x80134000
@@ -60,42 +60,12 @@ def _mesh(solid):
     return np.concatenate(pos), np.concatenate(tris)
 
 
-SUBDIVIDE = 4           # each ring triangle is cut into SUBDIVIDE^2, so the texture can be sampled finely enough at the corners
 TURNS_PER_SECOND = 0.5  # how fast the ring texture runs round (an estimate, the game's rate is not known)
-RING_SCALE = 0.8        # marker rings looked a little large beside the game
-ALPHA_GAIN = 3.0        # the emitter alpha is low (63/255) and the game adds light; the overlay only blends
-
-
-def _textured(solid, sampler):
-    """(positions, triangles, rgba per vertex) of a solid subdivided and coloured from its textures, or None without a texture."""
-    pos, col = [], []
-    sets = solids_mesh.prepare(solid)
-    k = SUBDIVIDE
-    bary = []
-    for i in range(k):
-        for j in range(k - i):
-            bary.append(((i, j), (i + 1, j), (i, j + 1)))
-            if i + j < k - 1:
-                bary.append(((i + 1, j), (i + 1, j + 1), (i, j + 1)))
-    w = np.array([[((k - i - j) / k, i / k, j / k) for i, j in t] for t in bary])          # (S, 3 corners, 3 weights)
-    for m in solid.materials:
-        img = sampler.image(m.diffuse_hash) if m.diffuse_hash else None
-        if img is None or len(m.indices) == 0 or m.vertex_set_index >= len(sets):
-            continue
-        a, uv, _nr = sets[m.vertex_set_index]
-        idx = np.asarray(m.indices, np.int64).reshape(-1, 3)
-        idx = idx[(idx < len(a)).all(axis=1)]
-        p = np.einsum("scw,twd->tscd", w, np.asarray(a, float)[idx]).reshape(-1, 3)
-        t = np.einsum("scw,twd->tscd", w, np.asarray(uv, float)[idx]).reshape(-1, 2)
-        t = t - np.floor(t)
-        h, wd = img.shape[0], img.shape[1]
-        texel = img[np.minimum((t[:, 1] * h).astype(int), h - 1), np.minimum((t[:, 0] * wd).astype(int), wd - 1)]
-        pos.append(p)
-        col.append(texel.astype(float) / 255.0)
-    if not pos:
-        return None
-    pos, col = np.concatenate(pos), np.concatenate(col)
-    return pos, np.arange(len(pos)).reshape(-1, 3), col
+RING_SCALE = 0.5        # his comparison with the game
+ORBIT_TURNS_PER_SECOND = 0.35  # how fast a tilted ring swings round the vertical (an estimate)
+AZIMUTH_SPREAD = 11.3          # spreads the headings of the tilted rings, derived from the particle angle
+ALPHA_GAIN = 3.0        # the emitter alpha is low (63/255): an estimate of what makes up for it
+SHADED = ("FX_MARKER_RING", "DEBRIS_GEOMETRY")     # drawn with their own material, shader and texture
 
 
 def load(game_root):
@@ -115,7 +85,7 @@ def load(game_root):
     if pk.packer(data[:24]):
         data = pk.unpack(data)
     from ..tpk import reader as tpk
-    sampler = solids_mesh.Sampler(tpk.find(data))
+    packs = tpk.find(data)
     out = {}
     for body, size in find_chunks(data, SOLID_LIST):
         try:
@@ -124,14 +94,20 @@ def load(game_root):
             continue
         for s in solids:
             name = str(s.name or "").upper()
-            got = _textured(s, sampler) if name.startswith(("FX_MARKER_RING", "DEBRIS_GEOMETRY")) else None
-            if got is not None:
-                out.setdefault(bin_hash(name), (got[0], got[1], name, got[2]))
-                continue
             got = _mesh(s)
-            if got is not None:
-                out.setdefault(bin_hash(name), (got[0], got[1], name, None))
-    return out
+            if got is None:
+                continue
+            mesh = world_data._mesh(s) if name.startswith(SHADED) else None      # releases the solid: after _mesh
+            out.setdefault(bin_hash(name), (got[0], got[1], name, mesh))
+    wanted = set(h for t in out.values() if t[3] is not None for part in t[3][2] for h in (part[0], part[4]) if h)
+    textures = {}
+    for pack in packs:
+        for t in pack.textures():
+            if t.key in wanted and t.key not in textures:
+                d = world_data._texture(t)
+                if d is not None:
+                    textures[t.key] = d
+    return out, textures
 
 
 class Solids(object):
@@ -139,12 +115,13 @@ class Solids(object):
 
     def __init__(self, game_root):
         self.root, self.cache, self.error = game_root, None, ""
+        self.textures = {}          # texture hash -> dict for WorldGpu._texture, of the shaded solids
 
     def get(self, key):
-        """(unit positions, triangles, name) of the solid with this name hash, or None."""
+        """(unit positions, triangles, name, (vertices, indices, parts) or None) of the solid with this name hash, or None."""
         if self.cache is None:
             try:
-                self.cache = load(self.root) if self.root else {}
+                self.cache, self.textures = load(self.root) if self.root else ({}, {})
             except Exception as exc:
                 self.cache, self.error = {}, "%s: %s" % (type(exc).__name__, str(exc)[:80])
         return self.cache.get(key)
@@ -154,40 +131,69 @@ def tint(name):
     return NAME_COLOUR.get(name.rsplit("_", 1)[-1], (1.0, 1.0, 1.0))
 
 
-def instances(template, pos, size, colour, angle, name=None, t=0.0):
-    """(vertices (k, 3), colours (k, 4)) of the particles as triangles: the solid at its own size times the particle size at every position,
-    lying as modelled (flat). The marker rings turn with time, so their texture runs round; other solids (the flare base ring) stay still."""
-    tpos, tris = template[0], template[1]
-    name = name or (template[2] if len(template) > 2 else "")
-    texel = template[3] if len(template) > 3 else None
-    verts = tpos[tris]                                              # (T, 3, 3)
-    ring = str(name).startswith("FX_MARKER_RING")
+def _is_ring(template):
+    return str(template[2]).startswith("FX_MARKER_RING")
+
+
+def placed(points, ring, pos, size, angle, t=0.0, orbit=False):
+    """Model points (k, 3) of the solid for every particle -> (particles, k, 3): at its own size times the particle size, lying as modelled
+    (flat). The marker rings turn with time, so their texture runs round; other solids (the flare base ring) stay still.
+    orbit (a layer with an InitialAngleRange): each marker ring is tilted by its particle angle and swings round the vertical, like a gyroscope."""
+    points = np.asarray(points, float)
     turn = np.asarray(angle, float) + t * TURNS_PER_SECOND * 2.0 * np.pi if ring else np.zeros(len(pos))
-    c, s = np.cos(turn)[:, None, None], np.sin(turn)[:, None, None]
-    x = verts[None, ..., 0] * c - verts[None, ..., 1] * s
-    y = verts[None, ..., 0] * s + verts[None, ..., 1] * c
-    z = np.broadcast_to(verts[None, ..., 2], x.shape)
+    c, s = np.cos(turn)[:, None], np.sin(turn)[:, None]
+    x = points[None, :, 0] * c - points[None, :, 1] * s
+    y = points[None, :, 0] * s + points[None, :, 1] * c
+    z = np.broadcast_to(points[None, :, 2], x.shape)
+    if orbit and ring:
+        tilt = np.asarray(angle, float)                             # random per particle within InitialAngleRange
+        way = np.where(tilt < 0.0, -1.0, 1.0)                       # RandomRotationDirection
+        head = tilt * AZIMUTH_SPREAD + way * t * ORBIT_TURNS_PER_SECOND * 2.0 * np.pi
+        ct, st = np.cos(tilt)[:, None], np.sin(tilt)[:, None]
+        y, z = y * ct - z * st, y * st + z * ct                     # tilt about the X axis
+        ch, sh = np.cos(head)[:, None], np.sin(head)[:, None]
+        x, y = x * ch - y * sh, x * sh + y * ch                     # then turn to the heading
     local = np.stack([x, y, z], axis=-1)
-    out = local * (np.asarray(size, float) * (RING_SCALE if ring else 1.0))[:, None, None, None] + np.asarray(pos, float)[:, None, None, :]
+    return local * (np.asarray(size, float) * (RING_SCALE if ring else 1.0))[:, None, None] + np.asarray(pos, float)[:, None, :]
+
+
+def shaded(template, pos, size, colour, angle, t=0.0, orbit=False):
+    """(vertices, indices, parts) of the particles in the world's vertex format, to be drawn with the solid's own materials.
+    The particle colour and alpha multiply the vertex colour (stored B, G, R, A)."""
+    verts, indices, parts = template[3]
+    n, k, ring = len(pos), len(verts), _is_ring(template)
+    out = np.tile(verts, n)
+    out["pos"] = placed(verts["pos"], ring, pos, size, angle, t, orbit).reshape(-1, 3)
+    for field, axes in (("normal", slice(None)), ("tangent", slice(0, 3))):
+        turned = placed(verts[field][:, axes], ring, np.zeros((n, 3)), np.ones(n) / (RING_SCALE if ring else 1.0), angle, t, orbit)
+        out[field][:, axes] = turned.reshape(-1, 3)
+    bgra = verts["color"].copy().view(np.uint8).reshape(k, 4).astype(float)
+    gain = np.asarray(colour, float)[:, [2, 1, 0, 3]] * (1.0, 1.0, 1.0, ALPHA_GAIN)
+    out["color"] = np.clip(bgra[None] * gain[:, None, :], 0, 255).astype(np.uint8).reshape(-1, 4).copy().view("<u4").reshape(-1)
+    idx = (np.asarray(indices, np.int64)[None, :] + np.arange(n)[:, None] * k)          # (particles, indices)
+    all_indices, all_parts, first = [], [], 0
+    for diffuse, i0, ni, effect, normal in parts:                   # one draw per material, whatever the number of particles
+        chunk = idx[:, i0:i0 + ni].reshape(-1)
+        all_indices.append(chunk)
+        all_parts.append((diffuse, first, len(chunk), effect, normal))
+        first += len(chunk)
+    return out, np.concatenate(all_indices).astype(np.uint32), all_parts
+
+
+def instances(template, pos, size, colour, angle, t=0.0, orbit=False):
+    """(vertices (k, 3), colours (k, 4)) as flat coloured triangles, for the solids that are not drawn with their materials."""
+    tpos, tris = template[0], template[1]
+    out = placed(np.asarray(tpos, float)[tris].reshape(-1, 3), _is_ring(template), pos, size, angle, t, orbit)
     colour = np.asarray(colour, float)
-    base = colour[:, :3] * np.array(tint(name))
-    if texel is None:
-        col = np.concatenate([base, np.clip(colour[:, 3:4], 0.0, 1.0)], axis=1)
-        return out.reshape(-1, 3), np.repeat(col, len(tris) * 3, axis=0)
-    tc = texel[tris].reshape(-1, 4)                                  # (T * 3, 4): light and alpha of the texture at each corner
-    rgb = base[:, None, :] * tc[None, :, :3].max(axis=2, keepdims=True)
-    alpha = np.clip(colour[:, None, 3:4] * tc[None, :, 3:4] * ALPHA_GAIN, 0.0, 1.0)
-    return out.reshape(-1, 3), np.concatenate([rgb, alpha], axis=2).reshape(-1, 4)
-
-
-ACROSS = np.array([-1.0, -0.5, 0.0, 0.5, 1.0])      # the strip's columns, side to side
-SOFT = np.array([0.0, 0.6, 1.0, 0.6, 0.0])          # their share of the particle's alpha (soft edges)
+    col = np.concatenate([colour[:, :3] * np.array(tint(template[2])), np.clip(colour[:, 3:4], 0.0, 1.0)], axis=1)
+    return out.reshape(-1, 3), np.repeat(col, len(tris) * 3, axis=0)
 
 
 def ribbons(pos, half, colour, age, placements, eye):
-    """(vertices (k, 3), colours (k, 4)) of a RenderLinked layer: per placement the particles in order of age, joined by a strip as wide as the
-    particle, turned to the camera. pos / half / colour / age are flat, placement after placement, the same number in each."""
-    empty = (np.zeros((0, 3)), np.zeros((0, 4)))
+    """(vertices, indices) of a RenderLinked layer in the world's vertex format: per placement the particles in order of age, joined by a
+    strip as wide as the particle, turned to the camera. The particle texture runs once across and once along the strip. pos / half / colour /
+    age are flat, placement after placement, the same number in each."""
+    empty = (np.zeros(0, world_data.VERTEX), np.zeros(0, np.uint32))
     m = len(pos) // max(placements, 1)
     if m < 2 or len(pos) != m * placements:          # nothing to join, or cut by the sprite budget
         return empty
@@ -200,12 +206,14 @@ def ribbons(pos, half, colour, age, placements, eye):
     side = np.cross(along, np.asarray(eye, float) - p)
     length = np.linalg.norm(side, axis=-1, keepdims=True)
     side = np.where(length > 1e-9, side / np.maximum(length, 1e-9), 0.0)
-    points = p[:, :, None, :] + side[:, :, None, :] * (h[:, :, None, :] * ACROSS[None, None, :, None])      # (e, m, 5, 3)
-    cols = np.repeat(c[:, :, None, :], len(ACROSS), axis=2)
-    cols[..., 3] *= SOFT[None, None, :]
-
-    def triangles(a):
-        q00, q01, q10, q11 = a[:, :-1, :-1], a[:, :-1, 1:], a[:, 1:, :-1], a[:, 1:, 1:]
-        return np.stack([q00, q10, q01, q01, q10, q11], axis=3).reshape(-1, a.shape[-1])
-    return triangles(points), triangles(cols)
-
+    out = np.zeros((placements, m, 2), world_data.VERTEX)
+    out["pos"] = p[:, :, None, :] + side[:, :, None, :] * (h[:, :, None, :] * np.array((-1.0, 1.0))[None, None, :, None])
+    out["normal"] = (0.0, 0.0, 1.0)
+    out["tangent"] = (1.0, 0.0, 0.0, 1.0)
+    out["uv"][..., 0] = (0.0, 1.0)
+    out["uv"][..., 1] = np.linspace(0.0, 1.0, m)[None, :, None]
+    bgra = np.clip(c[..., [2, 1, 0, 3]] * (128.0, 128.0, 128.0, 255.0), 0, 255).astype(np.uint8)        # 128 = the neutral vertex colour
+    out["color"] = np.repeat(bgra[:, :, None, :], 2, axis=2).copy().view("<u4")[..., 0]
+    base = np.arange(placements * m * 2).reshape(placements, m, 2)
+    q = (base[:, :-1, 0], base[:, 1:, 0], base[:, :-1, 1], base[:, :-1, 1], base[:, 1:, 0], base[:, 1:, 1])
+    return out.reshape(-1), np.stack(q, axis=-1).reshape(-1).astype(np.uint32)
